@@ -424,8 +424,12 @@ jobs:
             $stdout = $process.StandardOutput.ReadToEndAsync()
             $stderr = $process.StandardError.ReadToEndAsync()
             $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
-            if ($timedOut) { try { $process.Kill($true) } catch {} }
-            $process.WaitForExit()
+            if ($timedOut) {
+              try { $process.Kill($true) } catch { Log "Could not kill timed-out ${FilePath}: $_" }
+              if (-not $process.WaitForExit(30000)) { throw "Timed-out $FilePath did not exit after kill." }
+            } else {
+              $process.WaitForExit()
+            }
             [void][System.Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), 10000)
             $text = (@($stdout, $stderr) | Where-Object { $_.IsCompleted } | ForEach-Object { $_.Result }) -join ''
             [pscustomobject]@{ ExitCode = $(if ($timedOut) { $null } else { $process.ExitCode }); TimedOut = $timedOut; Output = $text.Trim() }
@@ -495,6 +499,8 @@ jobs:
               }
             }
             Log "Manifest declares Microsoft.Windows.Common-Controls 6.0.0.0: $commonControls"
+            # The before/after comparison needs a confirmed yes or no from the built runner.
+            if ($commonControls -eq 'unknown') { throw "Could not read the embedded runner manifest for $pair." }
 
             # Exits 0 only once the runner has LoadLibrary'd this directory's librustdesk.dll.
             $run = Invoke-Captured (Join-Path $dir 'rustdesk.exe') @('--version') $dir 120

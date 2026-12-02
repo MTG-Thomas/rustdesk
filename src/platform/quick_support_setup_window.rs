@@ -24,7 +24,7 @@ use windows::{
                 TDN_DESTROYED, TDN_TIMER,
             },
             WindowsAndMessaging::{
-                IsIconic, SendMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+                IsIconic, SendMessageW, SetForegroundWindow, ShowWindowAsync, SW_RESTORE,
             },
         },
     },
@@ -66,8 +66,9 @@ pub(crate) fn open() -> String {
 fn activate(handle: isize) -> OpenResult {
     let window = HWND(handle as *mut _);
     unsafe {
+        // Async: the dialog thread restores it, so this caller never blocks.
         if IsIconic(window).as_bool() {
-            let _ = ShowWindow(window, SW_RESTORE);
+            let _ = ShowWindowAsync(window, SW_RESTORE);
         }
         if SetForegroundWindow(window).as_bool() {
             OpenResult::Focused
