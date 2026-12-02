@@ -115,15 +115,36 @@ release and minimum Rust version.
   dialog thread.
 
 **Opening**
-- `open()` returns `opened`, `focused` or `failed: <detail>`.
-- It waits up to 2 seconds for `TDN_CREATED` or a creation failure. It is
-  bridged as a non-sync FFI call, so the wait never runs on Flutter's UI
+
+A process-wide slot moves through `Closed`, `Opening` and `Open(handle)`.
+
+- `open()` reserves `Opening` under the slot's lock before it starts the
+  dialog thread. At most one dialog thread therefore exists.
+- `TDN_CREATED` sets `Open(handle)`.
+- The slot returns to `Closed` at `TDN_DESTROYED`, on creation failure
+  (recording the error), and if the thread cannot start.
+- Every slot change notifies waiters.
+- A caller waits up to 2 seconds while the slot is `Opening`. A second caller
+  that arrives during `Opening` joins the same wait instead of starting a
+  thread. The FFI call is non-sync, so the wait is never on Flutter's UI
   thread.
-- A second `open()` while a window exists brings that window to the
-  foreground and returns `focused`.
-- A process-wide guard holding the window handle is set at `TDN_CREATED`. It
-  is cleared at `TDN_DESTROYED`, on creation failure, and on thread start
-  failure.
+
+`open()` returns one of these results:
+
+| Result | Meaning |
+|---|---|
+| `opened` | The window was created, even if it has since closed. |
+| `opening` | Still pending after 2 seconds. This is not a failure. A late `TDN_CREATED` simply shows the window, and a retry joins the pending slot, so a late callback cannot produce a duplicate. |
+| `focused` | The window was already `Open` and `SetForegroundWindow` succeeded. A minimized window is restored first. |
+| `already_open` | The window is `Open`, but Windows denied foreground activation. The link shows no error. |
+| `failed: <detail>` | Creation failed or the thread could not start. |
+
+The slot state machine is platform-neutral, lives in
+`quick_support_setup_view.rs`, and is unit-tested on Linux:
+- concurrent opens
+- a delayed creation after the wait expires, followed by a retry
+- creation failure
+- close and reopen
 
 **Buttons**
 - Sign in, Sign out, Enroll this workstation, and Copy technician ID.
@@ -205,25 +226,42 @@ release and minimum Rust version.
   - the identity hidden outside `signed_in`
   - request-ID reuse within a context and reset across contexts
   - button rules
-  - stale sign-in completion: the existing tests in `quick_support_setup.rs`
-- **Windows build lane** (the existing feature-enabled step in
-  `.github/workflows/flutter-build.yml`): compile the real window module, then
-  add artifact checks:
-  - `dumpbin /imports` on `librustdesk.dll` shows the `comctl32.dll`
-    `TaskDialogIndirect` import.
-  - The built runner's embedded manifest, extracted with `mt.exe`, declares
-    Common Controls 6.0.0.0.
-  - `rustdesk.exe --version` exits 0 with the version for both the
-    feature-enabled build and the ordinary shipped build. That proves the DLL
-    loads.
-  - Red-to-green proof: one run on the slice before the manifest commit is
-    expected to fail to load the DLL, and its log is kept. The run after the
-    commit passes.
+  - the open-slot state machine
+  - **Stale sign-in completion:** the setup worker's completion step is moved
+    into a function. A new test delivers a late completion from a replaced
+    host and checks that it cannot restore a signed-in state or identity. The
+    existing test only proves the host was replaced.
+- **Windows build lane** (`.github/workflows/flutter-build.yml`): the
+  existing feature-enabled step compiles the real window module. The ordinary
+  `build.py` step that follows rebuilds `librustdesk.dll` without the feature,
+  so the lane stages each DLL explicitly:
+  - **Staging:**
+    1. Copy the feature-enabled `librustdesk.dll` aside before `build.py`
+       runs.
+    2. After `build.py`, copy the built Flutter runner bundle into two
+       isolated directories: `feature/` with the saved DLL, and `ordinary/`
+       with the DLL `build.py` produced.
+    3. Record each DLL's SHA-256.
+  - **Checks on each staged pair, run from its own directory:**
+    - `dumpbin /imports` on the DLL: the feature DLL is expected to import
+      `comctl32.dll!TaskDialogIndirect`.
+    - The runner's embedded manifest, extracted with `mt.exe`.
+    - `rustdesk.exe --version`, which exits 0 only if the runner loaded that
+      DLL.
+  - **Controlled comparison:** the feature DLL stays fixed while only the
+    manifest changes. One run comes before the manifest commit and one after,
+    and both logs are kept whatever the result.
+    - If the pre-manifest feature pair already loads, the loader prediction
+      is disproved. The shared manifest change is then reassessed and dropped
+      unless the device check shows TaskDialog failing without it.
 - **Static check:** `quick-support-primitives.yml` adds the runner manifest
   to its path filters, plus a check that the source manifest still declares
   the dependency.
 - **Owner device check on Windows 10/11:**
-  - repeat open and focus
+  - **Ordinary build:** launch the main window and use basic native controls
+    (settings, a file dialog), because the manifest change is process-wide
+    and `--version` exits before any window exists.
+  - repeat and concurrent open, focus, and denied activation
   - Close and Escape during sign-in
   - sign-out during sign-in
   - enroll refusal
