@@ -68,4 +68,11 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    # An uncaught exception would exit 1, which means "not declared"; any
+    # unexpected failure (e.g. an unknown XML encoding) must read as unreadable.
+    try:
+        code = main(sys.argv)
+    except Exception as error:  # noqa: BLE001 - fail closed to "unreadable"
+        print(f"cannot check manifest: {error!r}", file=sys.stderr)
+        code = 2
+    sys.exit(code)
