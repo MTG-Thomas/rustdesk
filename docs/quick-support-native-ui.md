@@ -9,138 +9,244 @@ upstream's Flutter UI and keep syncing from upstream unchanged.
 We want Quick Support's own screens in Rust rather than Dart, without taking
 ownership of RustDesk's general UI. Evidence at `origin/main` 7d8603062:
 
-- **Receiver (customer):** already has no Flutter. Its only screens are
-  native Win32 TaskDialogs written in Rust in
-  `src/platform/quick_support_consent.rs`: the attended consent prompt
-  (`WindowsConsent`) and the persistent topmost Stop surface
-  (`WindowsSessionConsent`). The connection manager is deliberately skipped for
-  Quick Support connections (`src/server/connection.rs`). Receiver hosting is
-  still unbuilt: `quick_support_startup::private_launch()` always returns
-  `None`.
-- **Technician:** the only Quick Support screen is a Flutter setup page:
-  `flutter/lib/desktop/pages/quick_support_setup_page.dart` plus 3 helper files
-  (277 Dart lines) and 2 test files. It calls 4 FFI functions in
-  `src/flutter_ffi.rs` over `src/quick_support_setup.rs`. It does not poll, so
-  it shows `signing_in` until the user presses Refresh. It also accepts an
-  `enrolled` state that Rust never produces. There is no technician connect
-  flow yet: nothing calls `client::configure_*quick_support_login`.
-- **Latent defect:** `TaskDialogIndirect` exists only in Common Controls v6.
-  `res/manifest.xml` (Sciter `.exe`) and the guard tests' link arguments
-  declare that dependency, but `flutter/windows/runner/runner.exe.manifest`
-  does not. `librustdesk.dll` imports `TaskDialogIndirect` statically through
-  `windows` 0.61, and the runner loads it with `LoadLibraryA`. So a Flutter
-  Windows build with `quick-support-child` is expected to fail to load the DLL
-  at startup. No shipped build has that feature yet, and the compile-only CI
-  job never runs the binary. This is high confidence from reading the code; it
-  has not been reproduced on a device.
+- **Receiver (customer):** has no Flutter code. Its two screens are native
+  Win32 TaskDialogs in `src/platform/quick_support_consent.rs`, with source
+  and guard-fixture coverage: the attended consent prompt (`WindowsConsent`)
+  and the persistent topmost Stop surface (`WindowsSessionConsent`). They do
+  not run in any shipped path yet: `quick_support_startup::private_launch()`
+  always returns `None`, so receiver hosting is unavailable. The connection
+  manager is skipped for Quick Support connections (`src/server/connection.rs`).
+- **Technician:** the only Quick Support screen is a Flutter setup page,
+  `flutter/lib/desktop/pages/quick_support_setup_page.dart`, plus 3 helper
+  files (277 Dart lines) and 2 test files. It calls 4 FFI functions in
+  `src/flutter_ffi.rs` over `src/quick_support_setup.rs`.
+  - It does not poll, so it shows `signing_in` until the user presses Refresh.
+  - It accepts an `enrolled` state that Rust never produces.
+  - `quick_support_setup` never fills in a workstation fingerprint.
+  - No technician connect flow exists:
+    `client::configure_enrolled_quick_support_login` calls
+    `configure_quick_support_login`, but nothing calls either one.
+- **Packaging risk (unproven):** `TaskDialogIndirect` exists only in Common
+  Controls v6.
+  - `res/manifest.xml` (the Sciter `.exe`) and the guard tests' link arguments
+    declare that dependency. `flutter/windows/runner/runner.exe.manifest` does
+    not.
+  - `windows` 0.61.1 links `comctl32.dll` with `raw-dylib`, which is a static
+    import. The runner loads `librustdesk.dll` with `LoadLibraryA` and exits on
+    failure (`flutter/windows/runner/main.cpp`).
+  - So a Windows Flutter build that actually references a TaskDialog is
+    expected to fail to load the DLL. That is unproven: the linker may drop the
+    unreachable receiver code today, and no build has been inspected.
+    Slice 1 makes the reference reachable, so it must prove the outcome on the
+    built artifact (D5).
 
 ## Decisions
 
 ### D1. Surfaces in scope
 
-1. Receiver consent prompt (exists).
-2. Receiver persistent Stop surface (exists).
+1. Receiver consent prompt (exists in source).
+2. Receiver persistent Stop surface (exists in source).
 3. Technician Quick Support setup: sign in, sign out, enroll, status.
 
-Receiver "waiting" and error notices, and a technician connect flow, are later
-slices. They depend on receiver hosting and on a grant/connect design that does
-not exist yet.
+Later slices: receiver "waiting" and error notices, which depend on receiver
+hosting, and a technician connect flow, which depends on a grant design that
+does not exist yet.
 
-### D2. Toolkit: Win32 TaskDialogs through the existing `windows` 0.61 crate
+### D2. Toolkit: Win32 TaskDialog through the existing `windows` 0.61.1 crate
 
-- This is already the receiver's implementation, and `windows` 0.61 with
-  `Win32_UI_Controls` is already in the root `Cargo.toml` and `Cargo.lock`.
-- Standard controls get UI Automation (screen readers), keyboard handling,
-  high contrast and per-monitor DPI from Windows.
-- No new dependency tree, and it fits the fork's pinned Rust 1.90.0.
-- TaskDialog supports everything setup needs: custom buttons, enabling and
-  disabling them (`TDM_ENABLE_BUTTON`), text updates
-  (`TDM_SET_ELEMENT_TEXT`), a marquee progress bar while signing in, and a
-  timer callback (`TDF_CALLBACK_TIMER`) for polling.
+The deciding evidence is local:
+- The receiver already uses it, so it adds no new dependency.
+- The local `windows` 0.61.1 package declares Rust 1.74, which the fork's
+  Windows build pin of 1.90.0 satisfies.
+- It is licensed MIT OR Apache-2.0, which is compatible with this AGPL-3.0
+  project.
+- It is maintained by Microsoft.
 
-Alternatives rejected for now:
-- **Slint:** a new winit/renderer tree. Its current minimum Rust is 1.95, so
-  we'd pin 1.8.x or build a separate workspace. It also needs a license choice
-  (GPL-3.0 or royalty-free with attribution).
-- **egui:** non-native look and a wgpu tree.
-- **iced:** no screen-reader support.
-- **GPUI:** stale crate and a Rust 1.100 toolchain.
-- **Rune:** pre-release, git-only, and needs workspace-wide patches.
+Its controls are standard Windows controls, which come with UI Automation,
+keyboard handling and high contrast. The runner already declares
+`PerMonitorV2` DPI awareness.
 
-Revisit Slint, in a separate binary and workspace, if Quick Support grows
-beyond about five screens or needs macOS or Linux.
+TaskDialog supports everything setup needs, all available in `windows`
+0.61.1:
+- custom buttons that keep the dialog open (return `S_FALSE` from
+  `TDN_BUTTON_CLICKED`)
+- `TDM_ENABLE_BUTTON` to enable and disable buttons
+- `TDM_SET_ELEMENT_TEXT` to update text
+- `TDF_CALLBACK_TIMER` to poll
+
+If the device checks in D5 fail on focus, status announcement or layout, the
+fallback is a small Win32 dialog built from standard controls. It needs the
+same crate and no new toolkit.
+
+General-purpose toolkits are out of scope for three small Windows-only
+screens. Every one evaluated would add a dependency tree. Revisit if Quick
+Support grows beyond about five screens or needs macOS or Linux. At that
+point, evaluate Slint in a separate binary and workspace from its current
+release and minimum Rust version.
 
 ### D3. Host process: the existing client process
 
-Technician setup stays in the process that will later run the remote session.
-The Provider bearer token lives only in that process's memory
-(`quick_support_provider_session.rs`), and a future technician connect flow
-needs it there to obtain a grant. A separate setup binary would need a new IPC
-channel for a credential, which is a new security boundary, so it is rejected.
+- **Setup:** the window runs in the process that owns
+  `quick_support_setup`. The Provider bearer token stays inside `ProviderHost`
+  in that process's memory, and the window only calls `status`, `sign_in`,
+  `sign_out` and `enroll`. A separate UI binary could drive a token-owning
+  process without receiving the token, but it would add an authenticated IPC
+  channel and a second lifecycle. That is not needed for this slice.
+- **Future connect flow:** whether it shares this process is left to the
+  connect-flow design.
+- **Receiver:** dialogs remain in the receiver's private-launch process,
+  which is still a stub.
+- **Common Controls v6 in the Flutter runner:** add the standard
+  `Microsoft.Windows.Common-Controls` 6.0.0.0 dependency to
+  `flutter/windows/runner/runner.exe.manifest`. It is the smallest remedy for
+  a host we own, and upstream rarely touches the file. It applies
+  process-wide, so it also gives ordinary Flutter-hosted native controls v6.
+  D5 therefore smoke-tests the ordinary build too.
+- **Alternative not taken:** a DLL manifest (resource ID 2) on
+  `librustdesk.dll`, with an explicit activation context at the window's
+  entry points. That scope is narrower, but the remedy is more complex.
 
-The receiver dialogs already run inside the private-launch process.
+### D4. Window behavior
 
-Both require Common Controls v6 to be active in the Flutter runner. Add the
-standard `Microsoft.Windows.Common-Controls` 6.0.0.0 dependency to
-`flutter/windows/runner/runner.exe.manifest`: a single-file change upstream
-rarely touches.
+**Thread and ownership**
+- One unowned, non-topmost dialog runs on its own thread.
+- Flutter never blocks on it or joins its thread.
+- Blocking Provider work stays on the existing sign-in worker, never on the
+  dialog thread.
 
-Two alternatives were rejected:
-- **Activating a context at runtime inside the DLL:** a static import is
-  resolved before any code runs.
-- **A DLL manifest (resource ID 2) on `librustdesk.dll`:** it fixes import
-  resolution, but v6 window classes then need the activation context active
-  around every call. C gets that from `ISOLATION_AWARE_ENABLED` wrappers;
-  `windows-rs` has no equivalent, so it would be manual and easy to miss.
+**Opening**
+- `open()` returns `opened`, `focused` or `failed: <detail>`.
+- It waits up to 2 seconds for `TDN_CREATED` or a creation failure. It is
+  bridged as a non-sync FFI call, so the wait never runs on Flutter's UI
+  thread.
+- A second `open()` while a window exists brings that window to the
+  foreground and returns `focused`.
+- A process-wide guard holding the window handle is set at `TDN_CREATED`. It
+  is cleared at `TDN_DESTROYED`, on creation failure, and on thread start
+  failure.
 
-### D4. Code layout and the Flutter seam
+**Buttons**
+- Sign in, Sign out, Enroll this workstation, and Copy technician ID.
+- These return `S_FALSE`, so the window stays open, and the result returned
+  by the service is applied immediately.
+- Close, Escape and the title-bar X close the window only.
 
-- **`src/quick_support_setup_view.rs`** (platform-neutral, feature
-  `quick-support-child`): a pure function from the existing setup status JSON
-  to a view model. The view model holds the title, detail, which buttons are
-  enabled, whether to show progress, and the text for the technician id and
-  fingerprint. Unit tests run on Linux CI.
-- **`src/platform/quick_support_setup_window.rs`** (`cfg(windows)`): the
-  TaskDialog window. It runs on a dedicated thread, allows only one window at a
-  time, and polls `quick_support_setup::status()` on the timer while
-  `signing_in`. It keeps one enroll request id for the window's lifetime, so a
-  retry reuses it.
-- **FFI:** replace the four `quick_support_setup_*` functions with
-  `quick_support_setup_available() -> bool` and `quick_support_setup_open()`.
-  The bridge is generated at build time, so no generated file is committed.
-- **Dart:** delete the setup page, its 3 helpers and its 2 tests. The About-tab
-  link shows only when `quick_support_setup_available()` returns true, and then
-  calls `quick_support_setup_open()`. The remaining Dart is about 5 lines in
-  `desktop_setting_page.dart`.
+**State shown and button rules**
+- Initial state is applied at `TDN_CREATED`.
+- The timer polls `status()` about every 500 ms and repaints only on change.
+- No progress bar: a marquee bar cannot be removed once shown. While signing
+  in, the text says the sign-in is waiting for the browser.
 
-The feature linkage rules in `tools/check-quick-support-linkage.py` stay
-unchanged: no new feature, and `quick-support-child` keeps its exact
-definition.
+| State | Sign in | Sign out | Enroll | Copy ID |
+|---|---|---|---|---|
+| `unavailable` | off | off | off | off |
+| `signed_out` | on | off | off | off |
+| `signing_in` | off | on (cancels) | off | off |
+| `signed_in` | off | on | on | on |
 
-### D5. Verification
+- The technician ID appears only in `signed_in`.
+- The fingerprint is not shown in this slice, because Rust never provides one.
 
-- **Linux:** unit tests for the view model, covering every state, malformed
-  JSON (fails closed to unavailable), and that the technician id and
-  fingerprint never show outside `signed_in`. The existing Rust setup tests
-  keep passing.
-- **Windows CI:** the `quick-support-primitives` Windows job compiles and runs
-  the window module's non-interactive tests through the guard's `#[path]`
-  include pattern, as the consent dialog is today.
-- **Manifest:** a CI check that `runner.exe.manifest` declares the Common
-  Controls v6 dependency.
-- **Owner device check:** before claiming the window works, sign in, cancel,
-  sign out during sign-in, and enroll refusal on a real Windows 10/11 machine,
-  with Narrator and at 150% DPI.
+**Closing and reopening**
+- Closing during sign-in leaves the process-owned sign-in running.
+- A reopened window shows the current state.
+- Sign out during sign-in keeps today's semantics: the host is replaced and
+  its late completion is ignored. The abandoned browser worker can run until
+  its existing 300-second timeout. That is pre-existing behavior and is not
+  changed here.
+
+**Enroll request ID**
+- One ID is used per login context: it is created at the first Enroll and
+  reused for retries while the same technician stays signed in.
+- It is discarded on sign-out, on a new sign-in, or when the technician ID
+  changes.
+- It lives with the window. Enrollment is still refused by the service, and
+  durable reconciliation belongs to the enrollment slice.
+
+**Text, copying and accessibility**
+- Labels use the existing translation keys through `crate::lang::translate`,
+  as the Dart page does today.
+- Copy technician ID uses the `arboard` clipboard dependency that is already
+  present. TaskDialog text is not selectable, so this replaces the Dart page's
+  selectable text.
+
+### D5. Code layout, Flutter seam and verification
+
+**Rust**
+- **`src/quick_support_setup_view.rs`** (feature `quick-support-child`,
+  platform-neutral): pure functions mapping the setup status JSON to a view
+  model, and button actions to the next request-ID state. Its tests run in
+  the existing Linux CI step `cargo test --lib --features quick-support-child
+  quick_support_` (`.github/workflows/ci.yml`).
+- **`src/platform/quick_support_setup_window.rs`**
+  (`cfg(windows)` and `quick-support-child`): only the TaskDialog adapter.
+
+**FFI** (`src/flutter_ffi.rs`)
+- Replace the four `quick_support_setup_*` functions with
+  `quick_support_setup_available() -> SyncReturn<bool>` and
+  `quick_support_setup_open() -> String`.
+- `available` is true only on Windows builds with `quick-support-child`. It
+  does not depend on release pins: a pinned-out build still opens the window,
+  which shows the existing `unavailable` explanation.
+- On feature-off builds, non-Windows platforms, and Web, it is false and the
+  link is hidden. The Web counterpart is hand-written in
+  `flutter/lib/web/bridge.dart`, following the repository's bridge rules.
+
+**Dart**
+- Delete the setup page, its 3 helpers and its 2 tests.
+- Add a small `QuickSupportSetupLink` widget that takes injected
+  `available` and `open` callbacks. It renders nothing when unavailable and
+  shows `failed` details in a dialog. A widget test covers it.
+- `desktop_setting_page.dart` uses the widget in place of the current link.
+
+**Verification**
+- **Linux CI:** view-model and action-transition tests, covering:
+  - every state, and unknown or malformed JSON failing closed
+  - the identity hidden outside `signed_in`
+  - request-ID reuse within a context and reset across contexts
+  - button rules
+  - stale sign-in completion: the existing tests in `quick_support_setup.rs`
+- **Windows build lane** (the existing feature-enabled step in
+  `.github/workflows/flutter-build.yml`): compile the real window module, then
+  add artifact checks:
+  - `dumpbin /imports` on `librustdesk.dll` shows the `comctl32.dll`
+    `TaskDialogIndirect` import.
+  - The built runner's embedded manifest, extracted with `mt.exe`, declares
+    Common Controls 6.0.0.0.
+  - `rustdesk.exe --version` exits 0 with the version for both the
+    feature-enabled build and the ordinary shipped build. That proves the DLL
+    loads.
+  - Red-to-green proof: one run on the slice before the manifest commit is
+    expected to fail to load the DLL, and its log is kept. The run after the
+    commit passes.
+- **Static check:** `quick-support-primitives.yml` adds the runner manifest
+  to its path filters, plus a check that the source manifest still declares
+  the dependency.
+- **Owner device check on Windows 10/11:**
+  - repeat open and focus
+  - Close and Escape during sign-in
+  - sign-out during sign-in
+  - enroll refusal
+  - Copy ID
+  - Narrator announcing status changes once
+  - focus when the active button becomes disabled
+  - high contrast
+  - moving between monitors with different DPI
+
+  Pinned-out builds cover the unavailable path. A successful browser sign-in
+  needs a named, owner-approved test Provider configuration.
 
 ## Slices
 
-1. **This change:** D2–D5 for technician setup, plus the runner manifest fix.
-2. **Later:** receiver waiting and error notices, once receiver hosting lands.
+1. **This change:** D2–D5 for technician setup, plus the runner manifest
+   fix.
+2. **Later:** receiver waiting and error notices, once receiver hosting
+   lands.
 3. **Later:** technician connect flow, after a grant design exists.
 
 ## Non-goals
 
 - Replacing any upstream Flutter screen.
 - macOS, Linux, mobile or web Quick Support UI.
-- Changing consent or Stop behavior, receiver hosting, enrollment wiring, or
-  any security policy.
+- Changing consent or Stop behavior, receiver hosting, enrollment wiring,
+  feature linkage, or any security policy.
