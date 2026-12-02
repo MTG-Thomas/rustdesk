@@ -73,6 +73,9 @@ if __name__ == "__main__":
     try:
         code = main(sys.argv)
     except Exception as error:  # noqa: BLE001 - fail closed to "unreadable"
-        print(f"cannot check manifest: {error!r}", file=sys.stderr)
+        try:
+            print(f"cannot check manifest: {error!r}", file=sys.stderr)
+        except Exception:  # noqa: BLE001 - the exit code is what matters
+            pass
         code = 2
     sys.exit(code)
