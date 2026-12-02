@@ -2090,5 +2090,14 @@ class RustdeskImpl {
     throw UnimplementedError("mainDeployDevice");
   }
 
+  bool quickSupportSetupAvailable({dynamic hint}) {
+    return false;
+  }
+
+  Future<String> quickSupportSetupOpen({dynamic hint}) {
+    return Future.value(
+        '{"result":"failed","detail":"Quick Support setup is not available on the web"}');
+  }
+
   void dispose() {}
 }

@@ -343,6 +343,19 @@ jobs:
           cargo +1.90.0 build --release --locked --features flutter,hwcodec,vram,quick-support-child --lib --bins
           if ($LASTEXITCODE -ne 0) { throw 'Quick Support Windows desktop integration failed.' }
 
+      - name: Keep the Quick Support feature-enabled library aside
+        # build.py below rebuilds target/release/librustdesk.dll without quick-support-child, so the
+        # load check after it needs this copy (docs/quick-support-native-ui.md D5).
+        if: ${{ matrix.job.arch == 'x86_64' }}
+        shell: pwsh
+        run: |
+          $source = 'target\release\librustdesk.dll'
+          if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Feature-enabled $source is missing." }
+          $stage = Join-Path $env:RUNNER_TEMP 'qs-feature'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath $source -Destination (Join-Path $stage 'librustdesk.dll') -Force
+          Write-Output "Feature-enabled librustdesk.dll SHA-256: $((Get-FileHash -LiteralPath (Join-Path $stage 'librustdesk.dll') -Algorithm SHA256).Hash)"
+
       - name: Build rustdesk
         run: |
           # Windows: build RustDesk
@@ -383,6 +396,146 @@ jobs:
           } catch {
               Write-Host "Ingore the printer driver error."
           }
+
+      - name: Check Quick Support library load pairs
+        # docs/quick-support-native-ui.md D5. Two copies of the built bundle differ only in
+        # librustdesk.dll: feature/ holds the quick-support-child DLL kept aside above, ordinary/ the
+        # DLL build.py shipped. The feature pair's --version is recorded, never enforced: it is the
+        # before/after observation for the runner manifest change.
+        if: ${{ matrix.job.arch == 'x86_64' }}
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'qs-artifacts'
+          if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          $log = Join-Path $root 'load-check.log'
+          function Log([string]$Text) { Write-Output $Text; Add-Content -LiteralPath $log -Value $Text }
+
+          # Bounded child process; output captured as text so stderr never trips the step's error preference.
+          function Invoke-Captured([string]$FilePath, [string[]]$Arguments, [string]$WorkingDirectory, [int]$TimeoutSeconds) {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new($FilePath)
+            foreach ($argument in $Arguments) { $psi.ArgumentList.Add($argument) }
+            $psi.WorkingDirectory = $WorkingDirectory
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+            $process = [System.Diagnostics.Process]::Start($psi)
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            $stderr = $process.StandardError.ReadToEndAsync()
+            $timedOut = -not $process.WaitForExit($TimeoutSeconds * 1000)
+            if ($timedOut) { try { $process.Kill($true) } catch {} }
+            $process.WaitForExit()
+            [void][System.Threading.Tasks.Task]::WaitAll(@($stdout, $stderr), 10000)
+            $text = (@($stdout, $stderr) | Where-Object { $_.IsCompleted } | ForEach-Object { $_.Result }) -join ''
+            [pscustomobject]@{ ExitCode = $(if ($timedOut) { $null } else { $process.ExitCode }); TimedOut = $timedOut; Output = $text.Trim() }
+          }
+
+          # dumpbin ships with the MSVC tools; this job does not enter a VS developer shell, so ask vswhere.
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { $dumpbin = (Get-Command dumpbin.exe -ErrorAction SilentlyContinue).Source }
+          if (-not $dumpbin -or -not (Test-Path -LiteralPath $dumpbin -PathType Leaf)) { throw 'dumpbin.exe not found.' }
+          # mt.exe ships with the Windows SDK; take the newest versioned bin directory that has it.
+          $kitsBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $mt = Get-ChildItem -LiteralPath $kitsBin -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+(\.\d+){3}$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\mt.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+          $python = (Get-Command python3 -ErrorAction SilentlyContinue).Source
+          $manifestCheck = Join-Path $env:GITHUB_WORKSPACE 'tools\check-runner-manifest.py'
+          Log "dumpbin: $dumpbin"
+          Log "mt: $(if ($mt) { $mt } else { 'not found' })"
+          Log "python3: $(if ($python) { $python } else { 'not found' })"
+
+          $featureDll = Join-Path $env:RUNNER_TEMP 'qs-feature\librustdesk.dll'
+          if (-not (Test-Path -LiteralPath $featureDll -PathType Leaf)) { throw "Kept feature-enabled DLL $featureDll is missing." }
+          if (-not (Test-Path -LiteralPath 'rustdesk\rustdesk.exe' -PathType Leaf)) { throw 'Built bundle rustdesk\rustdesk.exe is missing.' }
+
+          $results = [ordered]@{}
+          foreach ($pair in 'feature', 'ordinary') {
+            $dir = Join-Path $root $pair
+            Copy-Item -LiteralPath 'rustdesk' -Destination $dir -Recurse
+            if ($pair -eq 'feature') { Copy-Item -LiteralPath $featureDll -Destination (Join-Path $dir 'librustdesk.dll') -Force }
+            $hash = (Get-FileHash -LiteralPath (Join-Path $dir 'librustdesk.dll') -Algorithm SHA256).Hash
+            Log ''
+            Log "=== $pair ==="
+            Log "librustdesk.dll SHA-256: $hash"
+
+            # Imports from comctl32 only: collect the lines of that DLL's section of dumpbin /imports.
+            $imports = Invoke-Captured $dumpbin @('/nologo', '/imports', 'librustdesk.dll') $dir 300
+            if ($imports.TimedOut -or $imports.ExitCode -ne 0) { Log $imports.Output; throw "dumpbin /imports failed for $pair." }
+            $section = @(); $current = $null
+            foreach ($line in $imports.Output -split "`r?`n") {
+              if ($line -match '^\s{4}(\S+\.dll)\s*$') { $current = $Matches[1]; if ($current -ieq 'comctl32.dll') { $section += $line }; continue }
+              if ($current -ieq 'comctl32.dll' -and $line.Trim()) { $section += $line }
+            }
+            # Function lines are "<hint> <name>" or "Ordinal <n>"; the section's table headers have more words.
+            $functions = @($section | ForEach-Object { if ($_ -match '^\s+[0-9A-Fa-f]+\s+(\S+)\s*$') { $Matches[1] } elseif ($_ -match '^\s+(Ordinal\s+\d+)\s*$') { $Matches[1] } })
+            $taskDialog = $functions -contains 'TaskDialogIndirect'
+            Log "comctl32 imports:"
+            if ($section) { $section | ForEach-Object { Log $_ } } else { Log '    (none)' }
+            Log "comctl32 functions: $(if ($functions) { $functions -join ', ' } else { '(none)' })"
+            Log "TaskDialogIndirect imported: $taskDialog"
+
+            # The runner's embedded manifest (RT_MANIFEST resource 1 of the exe).
+            $commonControls = 'unknown'
+            if ($mt -and $python) {
+              $extract = Invoke-Captured $mt @('-nologo', '-inputresource:rustdesk.exe;#1', '-out:runner.manifest') $dir 60
+              if (-not $extract.TimedOut -and $extract.ExitCode -eq 0 -and (Test-Path -LiteralPath (Join-Path $dir 'runner.manifest'))) {
+                Log 'Embedded runner manifest:'
+                Get-Content -LiteralPath (Join-Path $dir 'runner.manifest') | ForEach-Object { Log $_ }
+                $declared = Invoke-Captured $python @('-I', $manifestCheck, (Join-Path $dir 'runner.manifest')) $dir 60
+                Log $declared.Output
+                $commonControls = switch ($declared.ExitCode) { 0 { 'yes' } 1 { 'no' } default { 'unknown' } }
+              } else {
+                Log "mt.exe extraction failed (exit $($extract.ExitCode), timed out $($extract.TimedOut)): $($extract.Output)"
+              }
+            }
+            Log "Manifest declares Microsoft.Windows.Common-Controls 6.0.0.0: $commonControls"
+
+            # Exits 0 only once the runner has LoadLibrary'd this directory's librustdesk.dll.
+            $run = Invoke-Captured (Join-Path $dir 'rustdesk.exe') @('--version') $dir 120
+            $exit = if ($run.TimedOut) { 'timeout' } else { "$($run.ExitCode)" }
+            Log "rustdesk.exe --version exit: $exit"
+            Log "rustdesk.exe --version output: $($run.Output)"
+
+            $results[$pair] = [pscustomobject]@{ Hash = $hash; ComctlImports = $(if ($functions) { $functions -join ', ' } else { 'none' }); TaskDialog = $taskDialog; CommonControls = $commonControls; Exit = $exit; Output = $run.Output }
+          }
+
+          $summary = @(
+            '### Quick Support library load pairs',
+            '',
+            '| Pair | librustdesk.dll SHA-256 | comctl32 imports | TaskDialogIndirect | Manifest Common-Controls 6.0.0.0 | `--version` exit | `--version` output |',
+            '|---|---|---|---|---|---|---|'
+          )
+          foreach ($pair in $results.Keys) {
+            $r = $results[$pair]
+            $summary += "| $pair | ``$($r.Hash)`` | $($r.ComctlImports) | $($r.TaskDialog) | $($r.CommonControls) | $($r.Exit) | $(($r.Output -replace '\r?\n', ' ' -replace '\|', '\|')) |"
+          }
+          $summary += ''
+          $summary += 'The feature pair''s `--version` is recorded only; it is the before/after observation for the runner manifest change.'
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+
+          $failures = @()
+          if ($results['feature'].Hash -eq $results['ordinary'].Hash) { $failures += 'feature and ordinary librustdesk.dll are identical, so the comparison is meaningless' }
+          if (-not $results['feature'].TaskDialog) { $failures += 'the feature-enabled DLL does not import comctl32.dll!TaskDialogIndirect, so the setup window is not linked' }
+          if ($results['ordinary'].Exit -ne '0') { $failures += "the ordinary pair's rustdesk.exe --version exited $($results['ordinary'].Exit)" }
+          if ($failures) { $failures | ForEach-Object { Log "FAIL: $_" }; exit 1 }
+          Log 'Quick Support load pair checks passed; the feature pair result above is recorded only.'
+          exit 0
+
+      - name: Upload Quick Support load check evidence
+        if: ${{ !cancelled() && matrix.job.arch == 'x86_64' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: quick-support-load-check-${{ matrix.job.arch }}
+          path: |
+            ${{ runner.temp }}/qs-artifacts/load-check.log
+            ${{ runner.temp }}/qs-artifacts/*/runner.manifest
+          if-no-files-found: warn
 
       - name: Run the Rust tests
         # x86_64 only: the tests are the same code on arm64, and that runner is the slow one.

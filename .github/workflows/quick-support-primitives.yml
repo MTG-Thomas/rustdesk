@@ -6,24 +6,28 @@ on:
     paths:
       - ".github/workflows/quick-support-primitives.yml"
       - "Cargo.toml"
+      - "flutter/windows/runner/runner.exe.manifest"
       - "libs/base/quick_support_guard/**"
       - "libs/quick_support_desktop_guard/**"
       - "libs/hbb_common"
       - "src/quick_support*"
       - "src/platform/quick_support*"
       - "tools/check-quick-support-linkage.py"
+      - "tools/check-runner-manifest.py"
       - "tools/quick-support-launcher/**"
   push:
     branches: [main]
     paths:
       - ".github/workflows/quick-support-primitives.yml"
       - "Cargo.toml"
+      - "flutter/windows/runner/runner.exe.manifest"
       - "libs/base/quick_support_guard/**"
       - "libs/quick_support_desktop_guard/**"
       - "libs/hbb_common"
       - "src/quick_support*"
       - "src/platform/quick_support*"
       - "tools/check-quick-support-linkage.py"
+      - "tools/check-runner-manifest.py"
       - "tools/quick-support-launcher/**"
   workflow_dispatch:
 
@@ -55,6 +59,11 @@ jobs:
         run: cargo +1.75.0 test --locked
       - name: Verify canonical desktop guard linkage
         run: python3 ../../../tools/check-quick-support-linkage.py
+      - name: Report the runner Common-Controls v6 manifest dependency
+        # Reporting only until the runner manifest gains the dependency (docs/quick-support-native-ui.md D3, D5).
+        # Flip to enforcing when the manifest commit lands: delete the continue-on-error line below.
+        continue-on-error: true
+        run: python3 ../../../tools/check-runner-manifest.py
       - name: Verify strict formatting, tests and diagnostics
         run: |
           cargo +1.90.0 fmt --all --check

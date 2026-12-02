@@ -244,36 +244,34 @@ impl<H: Copy> OpenSlot<H> {
         }
     }
 
-    /// The attempt's window exists.
+    /// The attempt's window exists. Only an owning `Opening` attempt moves to
+    /// `Open` and reports success; a late callback after close or failure
+    /// changes nothing. Outcomes are published under the slot lock, so the
+    /// slot and the outcome can never disagree.
     pub(crate) fn created(&self, attempt: &Arc<Attempt>, handle: H) {
-        {
-            let mut slot = lock(&self.slot);
-            if Self::owns(&slot, attempt) {
-                *slot = Slot::Open(handle, attempt.clone());
-            }
+        let mut slot = lock(&self.slot);
+        if matches!(&*slot, Slot::Opening(owner) if Arc::ptr_eq(owner, attempt)) {
+            *slot = Slot::Open(handle, attempt.clone());
+            attempt.finish(Outcome::Created);
         }
-        attempt.finish(Outcome::Created);
     }
 
     /// The attempt's window closed, or its thread ended for any reason.
     pub(crate) fn closed(&self, attempt: &Arc<Attempt>) {
-        {
-            let mut slot = lock(&self.slot);
-            if Self::owns(&slot, attempt) {
-                *slot = Slot::Closed;
-            }
-        }
-        attempt.finish(Outcome::Failed("the window closed before it opened".into()));
+        self.end(attempt, "the window closed before it opened".into());
     }
 
     /// The attempt could not create its window.
     pub(crate) fn failed(&self, attempt: &Arc<Attempt>, detail: String) {
-        {
-            let mut slot = lock(&self.slot);
-            if Self::owns(&slot, attempt) {
-                *slot = Slot::Closed;
-            }
+        self.end(attempt, detail);
+    }
+
+    fn end(&self, attempt: &Arc<Attempt>, detail: String) {
+        let mut slot = lock(&self.slot);
+        if Self::owns(&slot, attempt) {
+            *slot = Slot::Closed;
         }
+        // A no-op when the attempt already reported success.
         attempt.finish(Outcome::Failed(detail));
     }
 }
@@ -514,6 +512,26 @@ mod tests {
         let slot = OpenSlot::<u32>::new();
         let attempt = start(&slot);
         slot.closed(&attempt);
+        assert!(matches!(attempt.wait(NOW), OpenResult::Failed(_)));
+        assert!(matches!(slot.begin(), Begin::Start(_)));
+    }
+
+    #[test]
+    fn created_then_closed_reports_success_and_frees_the_slot() {
+        let slot = OpenSlot::new();
+        let attempt = start(&slot);
+        slot.created(&attempt, 5);
+        slot.closed(&attempt);
+        assert_eq!(attempt.wait(NOW), OpenResult::Opened);
+        assert!(matches!(slot.begin(), Begin::Start(_)));
+    }
+
+    #[test]
+    fn a_late_creation_after_close_never_reports_success_or_reopens() {
+        let slot = OpenSlot::new();
+        let attempt = start(&slot);
+        slot.closed(&attempt);
+        slot.created(&attempt, 5);
         assert!(matches!(attempt.wait(NOW), OpenResult::Failed(_)));
         assert!(matches!(slot.begin(), Begin::Start(_)));
     }
