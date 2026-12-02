@@ -116,18 +116,22 @@ release and minimum Rust version.
 
 **Opening**
 
-A process-wide slot moves through `Closed`, `Opening` and `Open(handle)`.
+A process-wide slot moves through `Closed`, `Opening(attempt)` and
+`Open(handle, attempt)`.
 
-- `open()` reserves `Opening` under the slot's lock before it starts the
-  dialog thread. At most one dialog thread therefore exists.
-- `TDN_CREATED` sets `Open(handle)`.
-- The slot returns to `Closed` at `TDN_DESTROYED`, on creation failure
-  (recording the error), and if the thread cannot start.
-- Every slot change notifies waiters.
-- A caller waits up to 2 seconds while the slot is `Opening`. A second caller
-  that arrives during `Opening` joins the same wait instead of starting a
-  thread. The FFI call is non-sync, so the wait is never on Flutter's UI
-  thread.
+- `open()` reserves `Opening` with a new attempt under the slot's lock
+  before it starts the dialog thread. At most one dialog thread therefore
+  exists.
+- `TDN_CREATED` sets `Open`.
+- Only the attempt that owns the slot can return it to `Closed`. That happens
+  at `TDN_DESTROYED`, on creation failure, and if the thread cannot start.
+- Each attempt records its own outcome, created or failed with a detail, once
+  and permanently. A caller waits up to 2 seconds on the outcome of the
+  attempt it started or joined, never on whatever the shared slot holds
+  later. So a waiter still learns its attempt's result after that window has
+  closed and a new attempt has started.
+- A second caller that arrives during `Opening` joins the same attempt. The
+  FFI call is non-sync, so the wait is never on Flutter's UI thread.
 
 `open()` returns one of these results:
 
@@ -145,6 +149,10 @@ The slot state machine is platform-neutral, lives in
 - a delayed creation after the wait expires, followed by a retry
 - creation failure
 - close and reopen
+- a waiter that resumes only after its attempt has opened and closed and a
+  new attempt has started
+- a waiter that resumes only after its failed attempt has been replaced
+- a stale close from an old attempt leaving a newer attempt's slot intact
 
 **Buttons**
 - Sign in, Sign out, Enroll this workstation, and Copy technician ID.
@@ -255,8 +263,12 @@ The slot state machine is platform-neutral, lives in
       is disproved. The shared manifest change is then reassessed and dropped
       unless the device check shows TaskDialog failing without it.
 - **Static check:** `quick-support-primitives.yml` adds the runner manifest
-  to its path filters, plus a check that the source manifest still declares
-  the dependency.
+  to its path filters, plus a script that reports whether the source manifest
+  declares the dependency.
+  - It runs report-only until the controlled comparison decides.
+  - It becomes enforcing only if that evidence keeps the dependency. If the
+    dependency is dropped, the check is removed.
+  - The staged artifact checks stay in either case.
 - **Owner device check on Windows 10/11:**
   - **Ordinary build:** launch the main window and use basic native controls
     (settings, a file dialog), because the manifest change is process-wide
