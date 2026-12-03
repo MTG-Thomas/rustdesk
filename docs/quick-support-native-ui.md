@@ -140,7 +140,7 @@ A process-wide slot moves through `Closed`, `Opening(attempt)` and
 | `opened` | The window was created, even if it has since closed. |
 | `opening` | Still pending after 2 seconds. This is not a failure. A late `TDN_CREATED` simply shows the window, and a retry joins the pending slot, so a late callback cannot produce a duplicate. |
 | `focused` | The window was already `Open` and `SetForegroundWindow` succeeded. A minimized window is restored first. |
-| `already_open` | The window is `Open`, but Windows denied foreground activation. The link shows no error. |
+| `already_open` | The window is `Open`, but Windows denied foreground activation. The button shows no error. |
 | `failed: <detail>` | Creation failed or the thread could not start. |
 
 The slot state machine is platform-neutral, lives in
@@ -218,15 +218,16 @@ The slot state machine is platform-neutral, lives in
   does not depend on release pins: a pinned-out build still opens the window,
   which shows the existing `unavailable` explanation.
 - On feature-off builds, non-Windows platforms, and Web, it is false and the
-  link is hidden. The Web counterpart is hand-written in
+  setup button is hidden. The Web counterpart is hand-written in
   `flutter/lib/web/bridge.dart`, following the repository's bridge rules.
 
 **Dart**
 - Delete the setup page, its 3 helpers and its 2 tests.
-- Add a small `QuickSupportSetupLink` widget that takes injected
+- Add a small `QuickSupportSetupButton` widget that takes injected
   `available` and `open` callbacks. It renders nothing when unavailable and
   shows `failed` details in a dialog. A widget test covers it.
-- `desktop_setting_page.dart` uses the widget in place of the current link.
+- The main window title bar places the button beside Settings through
+  `desktop_tab_page.dart`.
 
 **Verification**
 - **Linux CI:** view-model and action-transition tests, covering:

@@ -3,34 +3,32 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:get/get.dart';
 
 const String _genericFailure = 'Quick Support setup could not be opened.';
 
-/// About-tab link that opens the native Quick Support setup window.
+/// Desktop title bar button that opens the native Quick Support setup window.
 ///
 /// Renders nothing when [available] returns false. Only a `failed` result
 /// from [open] is surfaced to the user; every other result means the window
 /// is open, opening, or already shown.
-class QuickSupportSetupLink extends StatefulWidget {
+class QuickSupportSetupButton extends StatefulWidget {
   final bool Function()? available;
   final Future<String> Function()? open;
   final String Function(String name)? translateText;
-  final TextStyle? style;
 
-  const QuickSupportSetupLink({
+  const QuickSupportSetupButton({
     Key? key,
     this.available,
     this.open,
     this.translateText,
-    this.style,
   }) : super(key: key);
 
   @override
-  State<QuickSupportSetupLink> createState() => _QuickSupportSetupLinkState();
+  State<QuickSupportSetupButton> createState() =>
+      _QuickSupportSetupButtonState();
 }
 
-class _QuickSupportSetupLinkState extends State<QuickSupportSetupLink> {
+class _QuickSupportSetupButtonState extends State<QuickSupportSetupButton> {
   late final bool _available =
       (widget.available ?? () => bind.quickSupportSetupAvailable())();
   bool _opening = false;
@@ -69,12 +67,15 @@ class _QuickSupportSetupLinkState extends State<QuickSupportSetupLink> {
   @override
   Widget build(BuildContext context) {
     if (!_available) return const SizedBox.shrink();
-    return InkWell(
-        onTap: _onTap,
-        child: Text(
-          _translate('Quick Support setup'),
-          style: widget.style,
-        ).marginSymmetric(vertical: 4.0));
+    return TextButton(
+      onPressed: _onTap,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, 28),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Text(_translate('Quick Support setup')),
+    );
   }
 }
 
