@@ -40,8 +40,13 @@ func RunInvitedReceiver(parent context.Context, release string, trust artifact.R
 		if err != nil || authorizedStartup.Err() != nil || updates == nil {
 			return ErrStopped
 		}
+		seed := authority.TakeNativeSeed()
+		if seed == nil {
+			return ErrStopped
+		}
+		defer clear(seed[:])
 		controls := initialReceiverControl(lifetime, receipt.Control, updates)
-		return runStagedReceiver(lifetime, stopSession, staged, lease, launch, controls, deadline)
+		return runStagedReceiver(lifetime, stopSession, staged, lease, launch, controls, deadline, seed)
 	})
 }
 

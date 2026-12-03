@@ -44,6 +44,8 @@ pub struct Grant {
     pub generation: String,
     pub receiver_id: String,
     pub workstation_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_key: Option<String>,
     pub jti: String,
     pub iat: u64,
     pub nbf: u64,
@@ -86,6 +88,7 @@ pub struct Receiver {
     receiver_id: String,
     technician_id: String,
     workstation_key: [u8; 32],
+    native_key: Option<[u8; 32]>,
     hard_expiry: u64,
     clock_anchor: u64,
     monotonic_anchor: Instant,
@@ -102,6 +105,12 @@ fn decode(value: &str, max: usize) -> Result<Vec<u8>, Denied> {
         return Err(Denied);
     }
     URL_SAFE_NO_PAD.decode(value).map_err(|_| Denied)
+}
+
+fn decode_native_key(value: &str) -> Result<[u8; 32], Denied> {
+    let decoded = decode(value, 43)?.try_into().map_err(|_| Denied)?;
+    key(&decoded)?;
+    Ok(decoded)
 }
 
 fn key(value: &[u8; 32]) -> Result<VerifyingKey, Denied> {
@@ -259,6 +268,7 @@ impl Receiver {
             receiver_id: identity.receiver_id,
             technician_id: identity.technician_id,
             workstation_key: identity.workstation_key,
+            native_key: None,
             hard_expiry: identity.hard_expiry,
             clock_anchor: now,
             monotonic_anchor: monotonic,
@@ -354,6 +364,12 @@ impl Receiver {
             || grant.session_id != self.session_id
             || grant.generation != self.generation
             || grant.receiver_id != self.receiver_id
+            || grant
+                .native_key
+                .as_deref()
+                .map(decode_native_key)
+                .transpose()?
+                != self.native_key
             || grant.iat > now
             || grant.nbf > now
             || grant.nbf > grant.iat
@@ -452,6 +468,7 @@ impl Admission {
 }
 
 mod control;
+pub mod native_peer;
 pub mod technician;
 pub use control::{ConsentRequest, ControlIdentity, ControlSession};
 

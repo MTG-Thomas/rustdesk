@@ -1,7 +1,8 @@
 //! Technician receipts for the Provider-owned paired relay.
 
 use crate::{
-    verify_token, Denied, Grant, WorkstationKey, WorkstationLogin, AUDIENCE, MAX_GRANT_SECONDS,
+    decode_native_key, verify_token, Denied, Grant, WorkstationKey, WorkstationLogin, AUDIENCE,
+    MAX_GRANT_SECONDS,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,7 @@ pub struct PreparedTechnician {
     pub relay: PairedRelay,
     pub receiver_id: String,
     pub generation: String,
+    pub native_key: [u8; 32],
     pub grant_expires_at: u64,
     pub login: WorkstationLogin,
 }
@@ -283,12 +285,14 @@ impl TechnicianAttempt {
         {
             return Err(Denied);
         }
+        let native_key = decode_native_key(claims.native_key.as_deref().ok_or(Denied)?)?;
         let login =
             WorkstationLogin::new(receiver_id.clone(), grant, identity.workstation.signer())?;
         Ok(PreparedTechnician {
             relay,
             receiver_id,
             generation: data.generation,
+            native_key,
             grant_expires_at: claims.exp,
             login,
         })

@@ -1015,16 +1015,20 @@ pub async fn create_quick_support_connection<P, N>(
     launch: &mut impl quick_support_guard::VerifiedLaunch<P, N>,
     convert: impl FnOnce(N) -> ResultType<Stream>,
     cancelled: Arc<std::sync::atomic::AtomicBool>,
+    peer: (String, [u8; 32]),
 ) -> ResultType<()>
 where
     P: std::io::Read + Send + 'static,
 {
     use crate::quick_support_receiver::{Receiver, Registration};
+    use quick_support_guard::native_peer::PeerSigner;
     let receiver = Arc::new(Receiver::verified(&parent, &native, launch, cancelled)?);
     let initial = receiver.clone();
-    let mut parent = tokio::task::spawn_blocking(move || {
+    let (receiver_id, native_key) = peer;
+    let (mut parent, signer) = tokio::task::spawn_blocking(move || {
+        let signer = PeerSigner::read(&mut parent, &native_key)?;
         initial.read_control(&mut parent, quick_support_clock)?;
-        Ok::<_, quick_support_guard::Denied>(parent)
+        Ok::<_, quick_support_guard::Denied>((parent, signer))
     })
     .await??;
     // The outer control envelope is verified; only now may the private server
@@ -1051,7 +1055,7 @@ where
         stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
         // Parent EOF, revocation and lease expiry also bound identity exchange.
         tokio::select! {
-            result = identity_handshake(&mut stream, true) => result?,
+            result = crate::quick_support_peer_exchange::accept(&mut stream, receiver_id, signer) => result?,
             _ = async {
                 while receiver.active(std::time::Instant::now()) {
                     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1167,7 +1171,7 @@ pub async fn run_quick_support_inherited(
     let cancelled = bounds.1.clone();
     // Origin verification can launch the bounded OS verifier. Keep it and pipe
     // opening off the async executor, retaining the same handles on return.
-    let (control, native, mut launch) = tokio::task::spawn_blocking(move || {
+    let (control, native, mut launch, peer) = tokio::task::spawn_blocking(move || {
         let launch = ParentLaunch::from_environment(
             |parent| {
                 crate::quick_support_child::windows_parent::origin::verify_parent(parent, &origin)
@@ -1179,12 +1183,16 @@ pub async fn run_quick_support_inherited(
             crate::quick_support_child::windows_parent::profile::load_launch_configuration(
                 configuration,
             )?;
+        let peer = (
+            identity.receiver_id.clone(),
+            identity.native_key.ok_or(quick_support_guard::Denied)?,
+        );
         let mut prepared = Some((identity, crate::quick_support_receiver::fresh_challenge()?));
         let launch =
             launch.with_configuration(move || prepared.take().ok_or(quick_support_guard::Denied));
         let control = CancellablePipe::connect(&paths.0, bounds.0, cancelled.clone())?;
         let native = CancellablePipe::connect(&paths.1, bounds.0, cancelled)?;
-        Ok::<_, quick_support_guard::Denied>((control, native, launch))
+        Ok::<_, quick_support_guard::Denied>((control, native, launch, peer))
     })
     .await??;
     create_quick_support_connection(
@@ -1203,6 +1211,7 @@ pub async fn run_quick_support_inherited(
             )))
         },
         bounds.1,
+        peer,
     )
     .await
 }

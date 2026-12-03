@@ -60,6 +60,7 @@ fn identity(f: &Fixture) -> ControlIdentity {
         session_id: f.session_id.clone(),
         generation: f.generation.clone(),
         receiver_id: f.receiver_id.clone(),
+        native_key: None,
     }
 }
 fn session(f: &Fixture) -> ControlSession {
@@ -149,6 +150,37 @@ fn worker_control_requires_grant_local_consent_and_terminal_revocation() {
         .apply(&f.renew, 1004, start + Duration::from_secs(4))
         .is_err());
 }
+#[test]
+fn grant_must_pin_the_same_native_receiver_as_the_authenticated_launch() {
+    let f = fixture();
+    let challenge = "01234567890123456789012345678901";
+    let key = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+    let other = SigningKey::from_bytes(&[6; 32]).verifying_key().to_bytes();
+    for (native_key, accepted) in [(None, false), (Some(other), false), (Some(key), true)] {
+        let mut launch = identity(&f);
+        launch.native_key = Some(key);
+        let mut control = ControlSession::new(launch).unwrap();
+        let now = Instant::now();
+        control.apply(&f.bootstrap, 1000, now).unwrap();
+        let grant = resign(&f.grant, |claims| {
+            if let Some(pin) = native_key {
+                claims["native_key"] = URL_SAFE_NO_PAD.encode(pin).into();
+            }
+        });
+        let proof = SigningKey::from_bytes(&[9; 32])
+            .sign(&proof_message(&grant, challenge, &f.receiver_id).unwrap())
+            .to_bytes();
+        let mut admission = Admission::new(challenge.into()).unwrap();
+        assert_eq!(
+            control
+                .request(&mut admission, &grant, &proof, 1001, now)
+                .is_ok(),
+            accepted
+        );
+        assert!(!control.can_control(&admission, now));
+    }
+}
+
 #[test]
 fn signed_mismatch_malformed_nested_and_out_of_order_control_fail_closed() {
     let f = fixture();

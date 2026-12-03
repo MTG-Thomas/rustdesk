@@ -153,13 +153,18 @@ Prepare reserves the paired relay. Finish consumes that attempt after the
 receiver launches and checks the signed grant against the pinned receiver issuer,
 the exact relay context, and the existing protected workstation key.
 
-The prepared connection owns one verified relay ticket and the signer for
-the native challenge. The desktop still needs a paired stream entry with a
-receiver identity bound to the authorized generation. The normal RustDesk
-key exchange expects a rendezvous-signed identity; verify an equivalent
-authority binding on the private path before passing it to the session loop.
-Qualify the Windows CNG vector and the composed desktop path on the exact
-release candidate before enabling the pilot.
+The prepared connection owns one verified relay ticket and the signer for the
+native challenge. The paired receiver presents a one-session signing identity
+pinned by the authority in both the signed launch and the technician grant.
+The verified launcher gives the ephemeral signing seed to the child over its
+separate control pipe before bootstrap. The child checks it against the launch
+pin and signs the receiver ID and fresh native exchange key. The technician
+authenticates that offer before accepting the split-key stream.
+
+The paired transport still needs to be attached to the desktop session loop
+and exercised with an attended receiver. Qualify the Windows CNG vector and
+the composed desktop path on the exact release candidate before enabling the
+pilot.
 
 ## Isolated pilot package and acceptance
 

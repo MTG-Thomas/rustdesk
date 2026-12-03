@@ -416,6 +416,7 @@ mod tests {
                     session_id: f["session_id"].as_str().unwrap().into(),
                     generation: f["generation"].as_str().unwrap().into(),
                     receiver_id: f["receiver_id"].as_str().unwrap().into(),
+                    native_key: None,
                 },
                 CHALLENGE.into(),
             ))

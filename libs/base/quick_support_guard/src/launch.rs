@@ -19,6 +19,7 @@ struct Launch {
     generation: String,
     receiver_id: String,
     profile_nonce: String,
+    native_key: Option<String>,
     iat: u64,
     exp: u64,
 }
@@ -94,6 +95,11 @@ impl LaunchVerifier {
             session_id: claims.session_id,
             generation: claims.generation,
             receiver_id: claims.receiver_id,
+            native_key: claims
+                .native_key
+                .as_deref()
+                .map(decode_native_key)
+                .transpose()?,
         })
     }
 }

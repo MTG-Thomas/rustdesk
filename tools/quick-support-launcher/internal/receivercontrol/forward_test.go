@@ -111,3 +111,27 @@ func TestUnboundedControlSourceClosesWithoutWriting(t *testing.T) {
 		t.Fatal("unbounded source retained")
 	}
 }
+
+func TestPrivatePeerPrefacePrecedesBootstrapAndClearsSeed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	writer, reader := net.Pipe()
+	defer reader.Close()
+	seed := [32]byte{8, 9, 10}
+	source := make(chan string, 1)
+	source <- "bootstrap"
+	close(source)
+	done := make(chan error, 1)
+	go func() { done <- ForwardPaired(ctx, writer, source, &seed) }()
+	var stream [49]byte
+	if _, err := io.ReadFull(reader, stream[:]); err != nil {
+		t.Fatal(err)
+	}
+	if string(stream[:4]) != "QSP1" || stream[4] != 8 || stream[5] != 9 || stream[6] != 10 ||
+		binary.BigEndian.Uint32(stream[36:40]) != 9 || string(stream[40:]) != "bootstrap" {
+		t.Fatal("invalid private control order")
+	}
+	if err := <-done; err != ErrStopped || seed != [32]byte{} {
+		t.Fatal("private handoff did not end and clear the seed")
+	}
+}
