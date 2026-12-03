@@ -60,7 +60,6 @@ pub(crate) async fn accept(
     )
 }
 
-#[cfg(any(windows, test))]
 pub(crate) async fn authenticate_receiver(
     stream: &mut Stream,
     receiver_id: &str,

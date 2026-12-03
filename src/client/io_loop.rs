@@ -162,10 +162,15 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     pub async fn io_loop(&mut self, key: &str, token: &str, round: u32) {
+        let paired = self
+            .handler
+            .lc
+            .read()
+            .is_ok_and(|login| login.is_paired_quick_support());
         #[cfg(target_os = "windows")]
         let _file_clip_context_holder = {
             // `is_port_forward()` will not reach here, but we still check it for clarity.
-            if self.handler.is_default() {
+            if self.handler.is_default() && !paired {
                 // It is ok to call this function multiple times.
                 ContextSend::enable(true);
                 Some(crate::SimpleCallOnReturn {
@@ -211,11 +216,15 @@ impl<T: InvokeUiSession> Remote<T> {
                     .unwrap()
                     .set_connected();
                 let is_secured = peer.is_secured();
-                let trust = crate::trusted_devices::client::Session::new(
-                    &self.handler.lc.read().unwrap(),
-                    is_secured,
-                    pk.as_deref(),
-                );
+                let trust = if paired {
+                    Ok(crate::trusted_devices::client::Session::default())
+                } else {
+                    crate::trusted_devices::client::Session::new(
+                        &self.handler.lc.read().unwrap(),
+                        is_secured,
+                        pk.as_deref(),
+                    )
+                };
                 match trust {
                     Ok(trust) => {
                         self.trusted_device = trust;
@@ -264,7 +273,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 let mut rx_clip_client_holder = (Arc::new(TokioMutex::new(rx)), None);
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
                 {
-                    if self.handler.is_default() {
+                    if self.handler.is_default() && !paired {
                         (self.client_conn_id, rx_clip_client_holder.0) =
                             clipboard::get_rx_cliprdr_client(&self.handler.get_id());
                         log::debug!("get cliprdr client for conn_id {}", self.client_conn_id);
@@ -284,7 +293,11 @@ impl<T: InvokeUiSession> Remote<T> {
                     crate::rustdesk_interval(time::interval(Duration::new(1, 0)));
                 let mut fps_instant = Instant::now();
 
-                let _keep_it = client::hc_connection(feedback, rendezvous_server, token).await;
+                let _keep_it = if paired {
+                    None
+                } else {
+                    client::hc_connection(feedback, rendezvous_server, token).await
+                };
                 let mut last_recv_time = Instant::now();
                 let mut webrtc_suspect_since: Option<Instant> = None;
                 let mut last_rx_progress = peer.rx_progress();
@@ -464,6 +477,10 @@ impl<T: InvokeUiSession> Remote<T> {
     }
 
     fn handle_disconnected(&self, round: u32) {
+        #[cfg(feature = "quick-support-child")]
+        if let Ok(mut login) = self.handler.lc.write() {
+            login.clear_paired_grant();
+        }
         // set_disconnected_ok is used to check if new connection round is started.
         let _set_disconnected_ok = self
             .handler
@@ -1695,6 +1712,11 @@ impl<T: InvokeUiSession> Remote<T> {
 
     async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
+            let paired = self
+                .handler
+                .lc
+                .read()
+                .is_ok_and(|login| login.is_paired_quick_support());
             match msg_in.union {
                 Some(message::Union::VideoFrame(vf)) => {
                     if !self.first_frame {
@@ -1742,13 +1764,18 @@ impl<T: InvokeUiSession> Remote<T> {
                         return false;
                     }
                 }
-                Some(message::Union::LoginResponse(lr)) => match self
-                    .trusted_device
-                    .respond(lr, &self.handler)
-                    .await
-                    .union
+                Some(message::Union::LoginResponse(lr)) => match if paired {
+                    lr
+                } else {
+                    self.trusted_device.respond(lr, &self.handler).await
+                }
+                .union
                 {
                     Some(login_response::Union::Error(err)) => {
+                        if paired {
+                            self.handler.on_error("Quick Support login was denied");
+                            return false;
+                        }
                         if !self.handler.handle_login_error(&err) {
                             return false;
                         }
@@ -1772,7 +1799,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.handler.handle_peer_info(pi);
                         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
                         self.check_clipboard_file_context();
-                        if self.handler.is_default() {
+                        if self.handler.is_default() && !paired {
                             // Startup notifications must see the current sessions' clipboard requirements.
                             #[cfg(feature = "flutter")]
                             #[cfg(not(target_os = "ios"))]

@@ -1291,7 +1291,7 @@ pub fn session_add_existed(
     } else {
         ConnType::DEFAULT_CONN
     };
-    sessions::insert_peer_session_id(peer_id, conn_type, session_id, displays);
+    sessions::insert_peer_session_id(peer_id, conn_type, session_id, displays)?;
     Ok(())
 }
 
@@ -1381,8 +1381,30 @@ pub fn session_add(
     );
 
     let session = Arc::new(session.clone());
-    sessions::insert_session(session_id.to_owned(), conn_type, session.clone());
+    sessions::insert_session(session_id.to_owned(), conn_type, session.clone())?;
 
+    Ok(session)
+}
+
+/// Register an already authorized technician attempt for the normal desktop view.
+#[cfg(all(windows, feature = "quick-support-child"))]
+pub(crate) fn session_add_quick_support(
+    session_id: &SessionID,
+    start: crate::quick_support_relay::PairedStart,
+) -> ResultType<FlutterSession> {
+    let session = Session::<FlutterHandler> {
+        server_keyboard_enabled: Arc::new(RwLock::new(true)),
+        server_file_transfer_enabled: Arc::new(RwLock::new(false)),
+        server_clipboard_enabled: Arc::new(RwLock::new(false)),
+        ..Default::default()
+    };
+    session
+        .lc
+        .write()
+        .map_err(|_| quick_support_guard::Denied)?
+        .initialize_paired_quick_support(start, get_adapter_luid());
+    let session = Arc::new(session);
+    sessions::insert_quick_support_session(session_id.to_owned(), session.clone())?;
     Ok(session)
 }
 
@@ -2283,19 +2305,56 @@ pub mod sessions {
     }
 
     #[inline]
-    pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) {
-        SESSIONS
-            .write()
-            .unwrap()
-            .entry((session.get_id(), conn_type))
-            .or_insert(session)
+    pub fn insert_session(
+        session_id: SessionID,
+        conn_type: ConnType,
+        session: FlutterSession,
+    ) -> ResultType<()> {
+        let mut sessions = SESSIONS.write().unwrap();
+        let existing = sessions.entry((session.get_id(), conn_type)).or_insert(session);
+        if existing.lc.read().unwrap().is_paired_quick_support() {
+            bail!("Quick Support sessions cannot be shared with other windows");
+        }
+        existing
             .ui_handler
             .session_handlers
             .write()
             .unwrap()
             .insert(session_id, Default::default());
+        drop(sessions);
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         update_session_count_to_server();
+        Ok(())
+    }
+
+    #[cfg(all(windows, feature = "quick-support-child"))]
+    pub(super) fn insert_quick_support_session(
+        session_id: SessionID,
+        session: FlutterSession,
+    ) -> ResultType<()> {
+        let mut sessions = SESSIONS.write().map_err(|_| quick_support_guard::Denied)?;
+        let peer = (session.get_id(), ConnType::DEFAULT_CONN);
+        if sessions.contains_key(&peer)
+            || sessions.values().any(|existing| {
+                existing
+                    .ui_handler
+                    .session_handlers
+                    .read()
+                    .map_or(true, |handlers| handlers.contains_key(&session_id))
+            })
+        {
+            bail!("The Quick Support session already exists");
+        }
+        session
+            .ui_handler
+            .session_handlers
+            .write()
+            .map_err(|_| quick_support_guard::Denied)?
+            .insert(session_id, Default::default());
+        sessions.insert(peer, session);
+        drop(sessions);
+        update_session_count_to_server();
+        Ok(())
     }
 
     #[inline]
@@ -2310,8 +2369,11 @@ pub mod sessions {
         conn_type: ConnType,
         session_id: SessionID,
         displays: Vec<i32>,
-    ) -> bool {
+    ) -> ResultType<()> {
         if let Some(s) = SESSIONS.read().unwrap().get(&(peer_id, conn_type)) {
+            if s.lc.read().unwrap().is_paired_quick_support() {
+                bail!("Quick Support sessions cannot be shared with other windows");
+            }
             let mut h = SessionHandler::default();
             h.displays = displays.iter().map(|x| *x as usize).collect::<_>();
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -2332,10 +2394,8 @@ pub mod sessions {
             if displays.len() == 1 {
                 s.ui_handler.next_rgba(displays[0] as usize);
             }
-            true
-        } else {
-            false
         }
+        Ok(())
     }
 
     #[inline]
