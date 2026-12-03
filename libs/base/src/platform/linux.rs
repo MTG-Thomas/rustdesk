@@ -1,4 +1,7 @@
-use hbb_common::ResultType;
+use hbb_common::{
+    uzers::{get_current_uid, get_user_by_uid, os::unix::UserExt},
+    ResultType,
+};
 // Kept in hbb_common because `config::patch()` needs the shell lookup; re-exported
 // here so the long-standing `platform::linux::CMD_SH` paths are unchanged.
 pub use hbb_common::sh::{run_cmds_trim_newline, CMD_LOGINCTL, CMD_PS, CMD_SH};
@@ -7,7 +10,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use users::{get_current_uid, get_user_by_uid, os::unix::UserExt};
 
 use sctk::{
     output::OutputData,

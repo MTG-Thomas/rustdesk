@@ -668,7 +668,6 @@ dependencies = [
  "serde_json 1.0.118",
  "smithay-client-toolkit 0.20.0",
  "tokio",
- "users",
  "winapi 0.3.9",
 ]
 
@@ -3757,8 +3756,8 @@ dependencies = [
  "toml 0.7.8",
  "tungstenite",
  "url",
- "users",
  "uuid",
+ "uzers",
  "webpki-roots 1.0.10",
  "webrtc",
  "whoami",
@@ -9240,16 +9239,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
-name = "users"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24cc0f6d6f267b73e5a2cadf007ba8f9bc39c6a6f9666f8cf25ea809a153b032"
-dependencies = [
- "libc",
- "log",
-]
-
-[[package]]
 name = "utf16string"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9294,6 +9283,16 @@ dependencies = [
  "getrandom 0.3.2",
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "uzers"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b8275fb1afee25b4111d2dc8b5c505dbbc4afd0b990cb96deb2d88bff8be18d"
+dependencies = [
+ "libc",
+ "log",
 ]
 
 [[package]]
