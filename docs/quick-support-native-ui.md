@@ -26,8 +26,8 @@ ownership of RustDesk's general UI. Evidence at `origin/main` 7d8603062:
   - No technician connect flow exists:
     `client::configure_enrolled_quick_support_login` calls
     `configure_quick_support_login`, but nothing calls either one.
-- **Packaging risk (unproven):** `TaskDialogIndirect` exists only in Common
-  Controls v6.
+- **Packaging risk (pre-slice baseline; confirmed in D5):** `TaskDialogIndirect`
+  exists only in Common Controls v6.
   - `res/manifest.xml` (the Sciter `.exe`) and the guard tests' link arguments
     declare that dependency. `flutter/windows/runner/runner.exe.manifest` does
     not.
@@ -256,12 +256,12 @@ The slot state machine is platform-neutral, lives in
     - The runner's embedded manifest, extracted with `mt.exe`.
     - `rustdesk.exe --version`, which exits 0 only if the runner loaded that
       DLL.
-  - **Controlled comparison:** the feature DLL stays fixed while only the
-    manifest changes. One run comes before the manifest commit and one after,
-    and both logs are kept whatever the result.
-    - If the pre-manifest feature pair already loads, the loader prediction
-      is disproved. The shared manifest change is then reassessed and dropped
-      unless the device check shows TaskDialog failing without it.
+  - **Controlled comparison:** after the manifest commit, a probe commit
+    temporarily removed the dependency and the next commit restored it. Each
+    was built in Full Flutter CI with the feature DLL code unchanged, so only
+    the manifest differed, and both logs were kept. A loading feature pair
+    without the dependency would have disproved the loader prediction and
+    dropped the manifest change; the result below shows it did not load.
 - **Static check:** `quick-support-primitives.yml` adds the runner manifest
   to its path filters, plus a script that reports whether the source manifest
   declares the dependency.
@@ -269,11 +269,14 @@ The slot state machine is platform-neutral, lives in
     enforcing, and the staged load check requires both pairs to declare the
     dependency and load.
 - **Comparison result (2026-12-03):** the loader prediction held.
-  - Without the dependency (run 47026603314, `551a07b`): the feature pair's
-    `rustdesk.exe --version` exits 1 with `Failed to load librustdesk.dll`;
-    the ordinary pair loads (`1.5.3`).
-  - With it (run 47026653111, `fe66621`): both pairs load (`1.5.3`).
-  - In both runs only the feature DLL imports `TaskDialogIndirect`.
+  - Removal probe, without the dependency
+    ([run 47026603314](https://github.com/MTG-Thomas/rustdesk/actions/runs/47026603314),
+    `551a07b`): the feature pair's `rustdesk.exe --version` exited 1 with
+    `Failed to load librustdesk.dll`; the ordinary pair loaded (`1.5.3`).
+  - Restored, with it
+    ([run 47026653111](https://github.com/MTG-Thomas/rustdesk/actions/runs/47026653111),
+    `fe66621`): both pairs loaded (`1.5.3`).
+  - In both runs only the feature DLL imported `TaskDialogIndirect`.
 - **Owner device check on Windows 10/11:**
   - **Ordinary build:** launch the main window and use basic native controls
     (settings, a file dialog), because the manifest change is process-wide
