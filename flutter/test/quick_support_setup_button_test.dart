@@ -2,19 +2,19 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_hbb/desktop/widgets/quick_support_setup_link.dart';
+import 'package:flutter_hbb/desktop/widgets/quick_support_setup_button.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 String response(String result, [String detail = '']) =>
     jsonEncode({'result': result, 'detail': detail});
 
-Widget link({
+Widget setupButton({
   required bool available,
   Future<String> Function()? open,
 }) =>
     MaterialApp(
       home: Scaffold(
-        body: QuickSupportSetupLink(
+        body: QuickSupportSetupButton(
           available: () => available,
           open: open ?? () async => response('opened'),
           translateText: (name) => name,
@@ -25,7 +25,7 @@ Widget link({
 void main() {
   testWidgets('unavailable renders nothing', (tester) async {
     var opened = 0;
-    await tester.pumpWidget(link(
+    await tester.pumpWidget(setupButton(
       available: false,
       open: () async {
         opened++;
@@ -34,12 +34,12 @@ void main() {
     ));
 
     expect(find.text('Quick Support setup'), findsNothing);
-    expect(find.byType(InkWell), findsNothing);
+    expect(find.byType(TextButton), findsNothing);
     expect(opened, 0);
   });
 
-  testWidgets('available renders the link', (tester) async {
-    await tester.pumpWidget(link(available: true));
+  testWidgets('available renders the setup button', (tester) async {
+    await tester.pumpWidget(setupButton(available: true));
 
     expect(find.text('Quick Support setup'), findsOneWidget);
   });
@@ -47,7 +47,7 @@ void main() {
   testWidgets('taps while an open is pending are ignored', (tester) async {
     var calls = 0;
     final pending = Completer<String>();
-    await tester.pumpWidget(link(
+    await tester.pumpWidget(setupButton(
       available: true,
       open: () {
         calls++;
@@ -71,7 +71,7 @@ void main() {
   });
 
   testWidgets('failed shows a dialog with the detail', (tester) async {
-    await tester.pumpWidget(link(
+    await tester.pumpWidget(setupButton(
       available: true,
       open: () async => response('failed', 'TaskDialog creation failed'),
     ));
@@ -89,7 +89,7 @@ void main() {
 
   for (final result in ['opened', 'opening', 'focused', 'already_open']) {
     testWidgets('$result shows no dialog', (tester) async {
-      await tester.pumpWidget(link(
+      await tester.pumpWidget(setupButton(
         available: true,
         open: () async => response(result, 'ignored detail'),
       ));
@@ -110,7 +110,7 @@ void main() {
   ]) {
     testWidgets('malformed response "$malformed" shows the failure dialog',
         (tester) async {
-      await tester.pumpWidget(link(
+      await tester.pumpWidget(setupButton(
         available: true,
         open: () async => malformed,
       ));
@@ -125,7 +125,7 @@ void main() {
   }
 
   testWidgets('a throwing open shows the failure dialog', (tester) async {
-    await tester.pumpWidget(link(
+    await tester.pumpWidget(setupButton(
       available: true,
       open: () => Future<String>.error(StateError('bridge failure')),
     ));
