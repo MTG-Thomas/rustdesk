@@ -92,10 +92,23 @@ invitation rather than another redemption of the consumed code.
 
 The control envelope and customer token stay separate from the transport
 receipt. The receiver must still authenticate its independently signed launch
-configuration and control envelope and obtain local consent. A launcher entry
-point still needs to stage the verified release before redemption and supply the
-authoritative launch configuration and ongoing signed controls. The pickup
-fixture uses a synthetic Worker response and starts no child or device session.
+configuration and control envelope and obtain local consent. The pickup fixture
+uses a synthetic Worker response and starts no child or device session.
+
+`lifecycle.RunInvitedReceiver` verifies the signed release and stages the
+Authenticode-verified client in the private profile before redeeming the
+invitation. It rechecks the image digest after opening a Windows file handle
+that excludes writes and deletion, and keeps that handle through child teardown.
+The startup deadline covers receipt pickup, issuer configuration and transport
+handshakes. The transport lease bounds connected
+sockets after startup. The first frame on the dedicated control pipe is the
+bootstrap from redemption.
+
+The launcher entry point needs an authenticated `ReceiverAuthority` that
+supplies the signed launch file for the exact session, receiver, generation and
+profile nonce, then delivers subsequent signed controls. Signed release settings
+supply the trust pins. The receiver independently validates the launch file
+and every control, and requires local consent before privileged dispatch.
 
 ## Cloudflare ticket consumer
 

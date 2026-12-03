@@ -2,19 +2,14 @@ package lifecycle
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
-	"net/http"
 	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/artifact"
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/contained"
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/privateipc"
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/receivercontrol"
-	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/sessiondir"
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/transport"
 	"golang.org/x/sys/windows"
 )
@@ -23,7 +18,7 @@ import (
 // parent handoff. Source controls are opaque here: the qualified receiver must
 // verify them and require separate real local consent before privileged dispatch.
 // The existing Run path is unchanged; this API is not a default entry point.
-func RunWithReceiverControl(parent context.Context, release string, trust artifact.ReleaseTrust, lease *transport.Lease, controls <-chan string, configuration func(context.Context, string) (string, error)) (result error) {
+func RunWithReceiverControl(parent context.Context, release string, trust artifact.ReleaseTrust, lease *transport.Lease, controls <-chan string, configuration func(context.Context, string) (string, error)) error {
 	if lease == nil {
 		return ErrStopped
 	}
@@ -36,39 +31,21 @@ func RunWithReceiverControl(parent context.Context, release string, trust artifa
 		return ErrStopped
 	}
 	defer cancel()
-	directory, err := sessiondir.New()
-	if err != nil {
-		return ErrStopped
-	}
-	defer func() {
-		if directory.Cleanup() != nil {
-			result = errors.Join(result, ErrStopped)
+	return withStagedReceiver(ctx, release, trust, func(staged stagedReceiver) error {
+		launch, err := configuration(ctx, staged.nonce)
+		if err != nil {
+			return ErrStopped
 		}
-	}()
-	path, err := directory.Path()
-	if err != nil {
+		return runStagedReceiver(ctx, cancel, staged, lease, launch, controls, time.Time{})
+	})
+}
+
+func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged stagedReceiver, lease *transport.Lease, launch string, controls <-chan string, startupDeadline time.Time) (result error) {
+	if len(launch) == 0 || len(launch) > 4096 || controls == nil || ctx.Err() != nil ||
+		(!startupDeadline.IsZero() && !time.Now().Before(startupDeadline)) {
 		return ErrStopped
 	}
-	executable, err := directory.FilePath("support.exe")
-	if err != nil {
-		return ErrStopped
-	}
-	policy, err := artifact.VerifyRelease(release, trust)
-	if err != nil {
-		return ErrStopped
-	}
-	client := &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, TLSHandshakeTimeout: 10 * time.Second}}
-	defer client.CloseIdleConnections()
-	if artifact.Fetch(ctx, client, policy, executable, artifact.VerifyWindowsAuthenticode) != nil {
-		return ErrStopped
-	}
-	// This callback must use the authoritative receiver issuer and its existing
-	// authenticated install/session binding. Transport tickets are insufficient.
-	launch, err := configuration(ctx, strings.TrimPrefix(filepath.Base(path), "mtg-quick-support-"))
-	if err != nil || len(launch) == 0 || len(launch) > 4096 || ctx.Err() != nil {
-		return ErrStopped
-	}
-	launchPath, err := directory.FilePath("receiver-launch.jwt")
+	launchPath, err := staged.directory.FilePath("receiver-launch.jwt")
 	if err != nil {
 		return ErrStopped
 	}
@@ -103,16 +80,16 @@ func RunWithReceiverControl(parent context.Context, release string, trust artifa
 		if err != nil {
 			return ErrStopped
 		}
-		sockets[i], err = lease.Dial(ctx, route)
+		sockets[i], err = lease.DialBefore(ctx, route, startupDeadline)
 		if err != nil {
 			return ErrStopped
 		}
 	}
-	profile, err := directory.ProfileHandle()
+	profile, err := staged.directory.ProfileHandle()
 	if err != nil {
 		return ErrStopped
 	}
-	child, err := contained.StartSuspendedWithProfile(ctx, executable, []string{"--quick-support-private-pipes", pipes[0].Path(), pipes[1].Path(), "--quick-support-control-pipe", control.Path()}, path, profile)
+	child, err := contained.StartSuspendedWithProfile(ctx, staged.executable, []string{"--quick-support-private-pipes", pipes[0].Path(), pipes[1].Path(), "--quick-support-control-pipe", control.Path()}, staged.path, profile)
 	profileErr := windows.CloseHandle(profile)
 	if profileErr != nil && child != nil {
 		child.Close()
@@ -126,6 +103,9 @@ func RunWithReceiverControl(parent context.Context, release string, trust artifa
 			result = errors.Join(result, ErrStopped)
 		}
 	}()
+	if !startupDeadline.IsZero() && !time.Now().Before(startupDeadline) {
+		return ErrStopped
+	}
 	handle, err := child.ProcessHandle()
 	if err != nil {
 		return ErrStopped

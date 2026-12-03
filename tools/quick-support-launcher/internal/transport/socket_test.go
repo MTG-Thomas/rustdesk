@@ -100,6 +100,44 @@ func TestBinarySocketsSurviveHandshakeAndLeaseCloseEndsBothRoutes(t *testing.T) 
 	}
 }
 
+func TestStartupDeadlineOnlyBoundsHandshake(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		connection, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer connection.CloseNow()
+		kind, data, err := connection.Read(r.Context())
+		if err == nil {
+			connection.Write(r.Context(), kind, data)
+		}
+	}))
+	defer server.Close()
+	l := socketLease(time.Minute)
+	defer l.Close()
+	pinned := pinnedLocalTransport(t, server)
+	if socket, err := l.dialBefore(ctx, Relay, pinned, time.Now().Add(-time.Second)); socket != nil || err != ErrRejected || requests.Load() != 0 {
+		t.Fatal("expired startup reached the transport")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	socket, err := l.dialBefore(ctx, Relay, pinned, deadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	time.Sleep(time.Until(deadline))
+	if err := socket.Write([]byte("after startup")); err != nil {
+		t.Fatal("startup deadline closed the active lease", err)
+	}
+	if echoed, err := socket.Read(); err != nil || string(echoed) != "after startup" {
+		t.Fatal("active lease did not complete the exchange", err)
+	}
+}
+
 func TestSocketExpiryClosesBlockedReadAndRedirectIsNeverFollowed(t *testing.T) {
 	for _, redirect := range []bool{false, true} {
 		var requests atomic.Int32

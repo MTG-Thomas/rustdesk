@@ -2,7 +2,9 @@ package lifecycle
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/artifact"
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/contained"
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/privateipc"
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/sessiondir"
@@ -41,10 +44,24 @@ func TestControlEOFStopsBothNativeRoutesAndContainedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Close()
-	executable, err := os.Executable()
+	fixture, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	image, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(path, "support.exe")
+	if err := os.WriteFile(executable, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(image)
+	pin, err := pinReceiverBinary(executable, artifact.Policy{Bytes: int64(len(image)), SHA256: hex.EncodeToString(digest[:])})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
 	marker := filepath.Join(path, "control.received")
 	child, err := contained.StartSuspendedWithParent(ctx, executable, []string{"-test.run=^TestControlledLifecycleChild$", "--", "qs-controlled", pipes[0].Path(), pipes[1].Path(), control.Path(), marker}, path)
 	if err != nil {
@@ -58,8 +75,9 @@ func TestControlEOFStopsBothNativeRoutesAndContainedChild(t *testing.T) {
 	defer windows.CloseHandle(handle)
 	accepted := make(chan struct{}, 2)
 	bridges := [2]bridge{heldBridge{ctx, accepted}, heldBridge{ctx, accepted}}
-	source := make(chan string, 1)
-	source <- "synthetic-control"
+	updates := make(chan string, 1)
+	updates <- "later-control"
+	source := initialReceiverControl(ctx, "synthetic-control", updates)
 	done := make(chan error, 1)
 	go func() { done <- serveReceiverControl(ctx, cancel, child, handle, pipes, bridges, control, source) }()
 	for i := 0; i < 2; i++ {
@@ -73,7 +91,7 @@ func TestControlEOFStopsBothNativeRoutesAndContainedChild(t *testing.T) {
 	if err != nil || string(data) != "synthetic-control" {
 		t.Fatal("dedicated control frame not received", err)
 	}
-	close(source)
+	close(updates)
 	select {
 	case err := <-done:
 		if err != ErrStopped {
@@ -84,6 +102,9 @@ func TestControlEOFStopsBothNativeRoutesAndContainedChild(t *testing.T) {
 	}
 	if status, err := windows.WaitForSingleObject(handle, 0); err != nil || status != windows.WAIT_OBJECT_0 {
 		t.Fatal("contained child survived control EOF", err)
+	}
+	if err := pin.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if err := directory.Cleanup(); err != nil {
 		t.Fatal(err)
