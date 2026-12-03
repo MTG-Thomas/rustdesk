@@ -1,7 +1,6 @@
 # Portable Quick Support launcher components
 
-This is the unmanaged-Windows launcher under construction, not a distributable
-launcher executable. Its artifact download component never executes a client.
+The unmanaged Windows launcher has a separate Windows x64 entry point.
 The signed release manifest must authenticate the URL, exact origin, byte count,
 SHA-256 and publisher certificate before a download is requested. Redirects,
 plaintext HTTP, embedded credentials and a missing Authenticode verifier fail
@@ -111,8 +110,33 @@ renewal requests in order. Renewal denial, malformed replies, expiry and
 cancellation close the control stream and stop the contained receiver. Signed
 release settings supply the trust pins. The receiver independently validates
 the launch file and every control, and requires local consent before
-privileged dispatch. The installed launcher entry point and configured pilot
-release still need packaging and acceptance.
+privileged dispatch. The configured pilot release still needs signing and
+acceptance.
+
+## Pilot launcher build
+
+Run `scripts/Build-PilotLauncher.ps1 -PublicPins <pins.json> -OutputDirectory <new-directory>`
+from a clean reviewed checkout. It builds an unsigned Windows x64 launcher and
+records the executable digest, both source revisions, build trust inputs digest
+and Go toolchain. The public JSON inputs are `issuer`, `public_key` (unpadded
+base64url Ed25519), `origin`, `version` and `source_revision`. The last two
+identify the approved receiver build. `public_key` is the release descriptor
+verification key. The receiver-control issuer has a separate key.
+
+Build and sign the launcher first. Pin its final signed size, SHA-256 and
+publisher in the receiver build, then build and sign the receiver. Publish the
+reviewed receiver artifact at the pinned origin and sign its release descriptor
+for the exact artifact and source. Place that descriptor beside the launcher as
+`quick-support-release.jwt`. The descriptor is an external signed input so
+adding it preserves the signed launcher digest. See the
+[production acceptance and signing order](../../docs/quick-support-production.md#isolated-pilot-package-and-acceptance).
+
+`quick-support-launcher.exe --check-release` verifies the adjacent descriptor
+against the executable's embedded release pins. It performs no invitation
+redemption or download. The normal entry accepts exactly one invitation URI
+from BiFrost. A build with absent pins refuses both paths. Registration of
+`mtg-quick-support` on the named Windows pilot machines belongs to the approved
+installation step.
 
 ## Cloudflare ticket consumer
 

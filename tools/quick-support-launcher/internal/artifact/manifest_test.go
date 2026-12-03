@@ -46,6 +46,36 @@ func TestReleaseAuthenticatesExactApprovedArtifact(t *testing.T) {
 	}
 }
 
+func TestEmbeddedPinsAuthenticateTheSidecarWithoutTrustingIt(t *testing.T) {
+	want, payload, key := releaseFixture(t)
+	value := map[string]string{
+		"issuer": want.Issuer, "public_key": base64.RawURLEncoding.EncodeToString(want.PublicKey),
+		"origin": want.Origin, "version": want.Version, "source_revision": want.SourceRevision,
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := ParseReleasePins(base64.RawURLEncoding.EncodeToString(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyRelease(encodeRelease(t, key, payload), pins); err != nil {
+		t.Fatal("known descriptor failed its build pins", err)
+	}
+	payload.SourceRevision = strings.Repeat("d", 40)
+	if _, err := VerifyRelease(encodeRelease(t, key, payload), pins); err != ErrRejected {
+		t.Fatal("signed descriptor for an unpinned source was accepted")
+	}
+	duplicate := strings.TrimSuffix(string(data), "}") + `,"issuer":"https://other.example.test"}`
+	for _, rejected := range []string{"", base64.RawURLEncoding.EncodeToString([]byte(duplicate)),
+		base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(string(data), want.Origin, "http://downloads.example.test", 1)))} {
+		if _, err := ParseReleasePins(rejected); err != ErrRejected {
+			t.Fatal("invalid embedded pins were accepted")
+		}
+	}
+}
+
 func TestReleaseRejectsForgeryAndCrossScopeMetadata(t *testing.T) {
 	trust, payload, key := releaseFixture(t)
 	for _, field := range []string{"issuer", "audience", "version", "source", "origin", "host", "http", "credentials", "fragment", "size", "hash", "publisher"} {
