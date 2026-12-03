@@ -21,6 +21,7 @@ var ErrRejected = errors.New("quick support transport rejected")
 
 const origin = "https://quick-support-api.midtowntg.com"
 const maxLease = 10 * time.Minute
+const pairedRelayMode = "paired-relay"
 
 type PublicRecipient struct {
 	Kty string `json:"kty"`
@@ -34,6 +35,7 @@ type Pending struct {
 	sessionID, leaseID string
 	created            time.Time
 	hardExpiry         time.Time
+	pairedRelay        bool
 }
 
 type receipt struct {
@@ -41,7 +43,8 @@ type receipt struct {
 	LeaseID       string `json:"lease_id"`
 	ExpiresAt     int64  `json:"expires_at"`
 	Qualified     *bool  `json:"qualified"`
-	RendezvousURL string `json:"rendezvous_url"`
+	RendezvousURL string `json:"rendezvous_url,omitempty"`
+	Mode          string `json:"mode,omitempty"`
 	RelayURL      string `json:"relay_url"`
 	Envelope      struct {
 		Algorithm  string `json:"algorithm"`
@@ -58,12 +61,13 @@ type leaseLabel struct {
 }
 
 type Lease struct {
-	mu      sync.Mutex
-	token   [32]byte
-	expires time.Time
-	created time.Time
-	closed  bool
-	done    chan struct{}
+	mu          sync.Mutex
+	token       [32]byte
+	expires     time.Time
+	created     time.Time
+	closed      bool
+	pairedRelay bool
+	done        chan struct{}
 }
 
 func validID(id string) bool {
@@ -168,7 +172,8 @@ func (p *Pending) Accept(raw []byte, now time.Time) (*Lease, error) {
 	if data.SessionID != p.sessionID || data.LeaseID != p.leaseID || data.Qualified == nil || *data.Qualified ||
 		!expires.After(now) || expires.After(p.created.Add(maxLease+30*time.Second)) ||
 		(!p.hardExpiry.IsZero() && expires.After(p.hardExpiry)) ||
-		data.RendezvousURL != "wss://quick-support-api.midtowntg.com/ws/id" ||
+		(p.pairedRelay && (data.Mode != pairedRelayMode || data.RendezvousURL != "")) ||
+		(!p.pairedRelay && (data.Mode != "" || data.RendezvousURL != "wss://quick-support-api.midtowntg.com/ws/id")) ||
 		data.RelayURL != "wss://quick-support-api.midtowntg.com/ws/relay" ||
 		data.Envelope.Algorithm != "RSA-OAEP-256" || len(data.Envelope.Ciphertext) != 344 {
 		return nil, ErrRejected
@@ -191,7 +196,7 @@ func (p *Pending) Accept(raw []byte, now time.Time) (*Lease, error) {
 	if err != nil || len(decoded) != 32 || hex.EncodeToString(decoded) != string(plain) {
 		return nil, ErrRejected
 	}
-	lease := &Lease{expires: expires, created: now}
+	lease := &Lease{expires: expires, created: now, pairedRelay: p.pairedRelay}
 	copy(lease.token[:], decoded)
 	p.key = nil
 	return lease, nil
@@ -204,12 +209,17 @@ func (l *Lease) AuthorizeUpgrade(request *http.Request, now time.Time) error {
 	defer l.mu.Unlock()
 	if l.closed || now.Before(l.created) || !now.Before(l.expires) || request == nil || request.URL == nil || request.Method != "GET" ||
 		(request.URL.String() != origin+"/ws/id" && request.URL.String() != origin+"/ws/relay") ||
+		(l.pairedRelay && request.URL.String() != origin+"/ws/relay") ||
 		(request.Host != "" && request.Host != "quick-support-api.midtowntg.com") || request.Header.Get("Upgrade") != "websocket" {
 		return ErrRejected
 	}
 	request.Header.Set("Authorization", "Bearer "+hex.EncodeToString(l.token[:]))
 	return nil
 }
+
+// PairedRelay reports whether the authority has selected the native relay
+// pair. A paired lease authorizes only the relay route.
+func (l *Lease) PairedRelay() bool { return l.pairedRelay }
 
 func (l *Lease) Close() {
 	l.mu.Lock()

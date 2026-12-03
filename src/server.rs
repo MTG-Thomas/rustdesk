@@ -1001,12 +1001,12 @@ pub async fn stop_main_window_process() {
     }
 }
 
-/// Source-only private native host. Call only after private profile installation.
+/// Private native host. Call only after private profile installation.
 /// Reads must be externally bounded/cancellable with the same cancellation flag;
 /// converting `native` must preserve the retained authenticated pipe handles.
 /// `make_server` runs only after the initial signed control envelope is accepted,
 /// so private profile/state cannot be initialized from an unverified launch.
-/// No command line or network route invokes this function.
+/// The paired Windows startup route is the only application entry.
 #[cfg(feature = "quick-support-child")]
 pub async fn create_quick_support_connection<P, N>(
     make_server: impl FnOnce() -> ServerPtr,
@@ -1099,7 +1099,54 @@ fn quick_support_clock() -> Result<(u64, std::time::Instant), quick_support_guar
     Ok((wall, std::time::Instant::now()))
 }
 
-/// Windows source entry for the authenticated child host; not a startup route.
+// Enter the existing authenticated host before ordinary desktop initialization.
+// Every trust value is compiled into the signed pilot receiver.
+#[cfg(all(windows, feature = "quick-support-child"))]
+pub(crate) async fn run_paired_launcher(control: &str, relay: &str) -> ResultType<()> {
+    use crate::quick_support_child::windows_parent::origin::ParentTrust;
+    use hbb_common::base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use quick_support_guard::Denied;
+    use std::sync::{atomic::AtomicBool, Arc};
+    use std::time::{Duration, Instant};
+
+    let origin = ParentTrust::new(
+        option_env!("RUSTDESK_QUICK_SUPPORT_LAUNCHER_SHA256")
+            .ok_or(Denied)?
+            .to_owned(),
+        option_env!("RUSTDESK_QUICK_SUPPORT_LAUNCHER_PUBLISHER")
+            .ok_or(Denied)?
+            .to_owned(),
+        option_env!("RUSTDESK_QUICK_SUPPORT_LAUNCHER_BYTES")
+            .ok_or(Denied)?
+            .parse()
+            .map_err(|_| Denied)?,
+    )?;
+    let issuer_key = URL_SAFE_NO_PAD
+        .decode(option_env!("RUSTDESK_QUICK_SUPPORT_RECEIVER_ISSUER_KEY").ok_or(Denied)?)
+        .map_err(|_| Denied)?
+        .try_into()
+        .map_err(|_| Denied)?;
+    let trust = quick_support_guard::LaunchTrust {
+        issuer: option_env!("RUSTDESK_QUICK_SUPPORT_RECEIVER_ISSUER")
+            .ok_or(Denied)?
+            .to_owned(),
+        issuer_key,
+        organization_id: option_env!("RUSTDESK_QUICK_SUPPORT_RECEIVER_ORGANIZATION_ID")
+            .ok_or(Denied)?
+            .to_owned(),
+        solution_id: option_env!("RUSTDESK_QUICK_SUPPORT_RECEIVER_INSTALL_ID")
+            .ok_or(Denied)?
+            .to_owned(),
+    };
+    hbb_common::sodiumoxide::init().map_err(|_| Denied)?;
+    let bounds = (
+        Instant::now() + Duration::from_secs(600),
+        Arc::new(AtomicBool::new(false)),
+    );
+    run_quick_support_inherited(new, (control, relay), bounds, origin, trust).await
+}
+
+/// Windows entry for the authenticated child host.
 /// Verification must independently establish parent origin, signed launch/profile
 /// configuration and a fresh challenge. Bounds come from that trusted launch.
 /// `paths.0` is the dedicated control pipe; `paths.1` is the native transport, so

@@ -23,6 +23,7 @@ const renewBeforeExpiry = 30 * time.Second
 type receiverProofRegistration struct {
 	PublicKey    string `json:"public_key"`
 	ProfileNonce string `json:"profile_nonce"`
+	Transport    string `json:"transport"`
 }
 
 type ReceiverControl struct {
@@ -60,7 +61,7 @@ func redeemControlled(ctx context.Context, link, profile string, client http.Rou
 		return nil, nil, ErrInvitation
 	}
 	redemption, err := redeemWithProof(ctx, link, client, now, controlRedeemContract, &receiverProofRegistration{
-		PublicKey: base64.RawURLEncoding.EncodeToString(public), ProfileNonce: profile,
+		PublicKey: base64.RawURLEncoding.EncodeToString(public), ProfileNonce: profile, Transport: "paired",
 	})
 	if err != nil {
 		clear(private)

@@ -36,6 +36,20 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
     }
 }
 
+// Private desktop process entry, before ordinary RustDesk initialization.
+#[cfg(all(windows, feature = "quick-support-child"))]
+fn run_private_receiver(control: &str, relay: &str) -> hbb_common::ResultType<()> {
+    use hbb_common::tokio::runtime::{Builder, Handle};
+
+    if Handle::try_current().is_ok() {
+        return Err(quick_support_guard::Denied.into());
+    }
+    Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(crate::server::run_paired_launcher(control, relay))
+}
+
 /// shared by flutter and sciter main function
 ///
 /// [Note]
@@ -45,9 +59,18 @@ fn finish_macos_update(result: hbb_common::ResultType<()>) -> Option<CoreMainAct
 pub fn core_main() -> Option<CoreMainAction> {
     // Before any Config access, including the drm pre-init below.
     if crate::quick_support_startup::is_private_launch(std::env::args_os().skip(1)) {
-        log::warn!(
-            "Quick Support private launch refused: signed configuration and issuer are not installed"
-        );
+        #[cfg(all(windows, feature = "quick-support-child"))]
+        if let Some((relay, control)) =
+            crate::quick_support_startup::paired_pipes(std::env::args_os().skip(1))
+        {
+            return match run_private_receiver(&control, &relay) {
+                Ok(()) => None,
+                Err(_) => Some(CoreMainAction::ExitFailure(hbb_common::anyhow::anyhow!(
+                    "Quick Support private receiver stopped or refused"
+                ))),
+            };
+        }
+        log::warn!("Quick Support private launch refused");
         return crate::quick_support_startup::private_launch().map(CoreMainAction::StartUi);
     }
     // Before global_init: with drm its is_x11() can read Config (allow-drm-capture), and Config

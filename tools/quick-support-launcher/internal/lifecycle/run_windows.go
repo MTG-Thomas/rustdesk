@@ -103,7 +103,11 @@ type bridge interface {
 }
 
 func serve(ctx context.Context, cancel context.CancelFunc, child *contained.Child, handle windows.Handle, pipes [2]*privateipc.Pipe, sockets [2]bridge) error {
-	results := make(chan error, 2)
+	return serveRoutes(ctx, cancel, child, handle, pipes[:], sockets[:])
+}
+
+func serveRoutes(ctx context.Context, cancel context.CancelFunc, child *contained.Child, handle windows.Handle, pipes []*privateipc.Pipe, sockets []bridge) error {
+	results := make(chan error, len(pipes))
 	for i := range pipes {
 		go func(i int) {
 			connection, err := pipes[i].AcceptChild(ctx, handle)
@@ -130,10 +134,10 @@ func serve(ctx context.Context, cancel context.CancelFunc, child *contained.Chil
 	// Closing the job before joining also unblocks a child stalled on private IPC.
 	child.Close()
 	// Each worker reports once; a first result may already have been consumed.
-	// Drain is bounded by cancellation and close, which unblock both transports.
+	// Drain is bounded by cancellation and close, which unblock each route.
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
-	for finished < 2 {
+	for finished < len(pipes) {
 		select {
 		case <-results:
 			finished++

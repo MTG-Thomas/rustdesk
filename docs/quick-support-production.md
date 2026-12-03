@@ -64,8 +64,9 @@ before release. The clean guard/server audits do not qualify this client graph.
 
 Source integration findings:
 
-- `src/core_main.rs` currently returns before global initialization for the
-  private invocation. Keep that refusal until the authenticated host is complete.
+- `src/core_main.rs` handles the paired private invocation before global
+  initialization. The Windows host checks compiled trust pins and keeps every
+  private invocation out of ordinary startup.
 - `hbb_common::FramedStream::from` already accepts a generic asynchronous
   read/write transport. A new loopback TCP listener or replacement of the shared
   stream abstraction is not necessary merely to attach a private pipe.
@@ -155,7 +156,15 @@ key separate from the release descriptor key.
    The existing private-signing workflow rehearses signing a test executable.
 2. Record the final signed launcher SHA-256, byte length and Authenticode
    publisher. Pin those values in the reviewed private receiver build together
-   with the expected receiver issuer, organization and Provider install.
+   with the expected receiver issuer, organization and Provider install. The
+   receiver reads the public values at build time:
+   `RUSTDESK_QUICK_SUPPORT_LAUNCHER_SHA256`,
+   `RUSTDESK_QUICK_SUPPORT_LAUNCHER_BYTES`,
+   `RUSTDESK_QUICK_SUPPORT_LAUNCHER_PUBLISHER` (certificate thumbprint),
+   `RUSTDESK_QUICK_SUPPORT_RECEIVER_ISSUER`,
+   `RUSTDESK_QUICK_SUPPORT_RECEIVER_ISSUER_KEY` (unpadded base64url Ed25519),
+   `RUSTDESK_QUICK_SUPPORT_RECEIVER_ORGANIZATION_ID` and
+   `RUSTDESK_QUICK_SUPPORT_RECEIVER_INSTALL_ID`.
    Qualify the private child entry and the rendezvous-to-relay transition on
    that build. Sign the receiver and record the final artifact digest and
    publisher.
@@ -213,8 +222,9 @@ login through grant verification and receiver-local consent. It uses a dedicated
 parent control reader, expiry checks, capability-filtered service output and a
 final authorization check at the queued input sink. Consent holds no guard lock,
 so parent revocation can cancel the modal dialog. Teardown cancels and joins the
-parent reader. Private startup remains refused; no route invokes this factory.
-This is not a working production control session or device acceptance.
+parent reader. The opt-in Windows paired startup invokes the factory only
+through the pinned parent and signed launch checks. Actual Windows receiver
+execution and an attended two-device session still require qualification.
 
 Local proof: two synthetic workstation tests; the existing verifier/control/
 profile/startup suite; and the native adapter test compiled against newly

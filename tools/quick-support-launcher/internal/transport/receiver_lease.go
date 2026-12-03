@@ -108,7 +108,11 @@ func (r *Redemption) acceptPickup(ctx context.Context, redemption RedemptionRece
 	if json.Unmarshal(sealed, &leaseFields) != nil || len(leaseFields) != 7 {
 		return nil, ErrRejected
 	}
-	for _, required := range [...]string{"session_id", "lease_id", "expires_at", "qualified", "rendezvous_url", "relay_url", "envelope"} {
+	routeField := "rendezvous_url"
+	if r.pairedRelay {
+		routeField = "mode"
+	}
+	for _, required := range [...]string{"session_id", "lease_id", "expires_at", "qualified", routeField, "relay_url", "envelope"} {
 		if _, ok := leaseFields[required]; !ok {
 			return nil, ErrRejected
 		}
@@ -128,7 +132,7 @@ func (r *Redemption) acceptPickup(ctx context.Context, redemption RedemptionRece
 	}
 	pending := &Pending{
 		key: r.key, sessionID: redemption.SessionID, leaseID: leaseID,
-		created: r.received, hardExpiry: time.Unix(redemption.ExpiresAt, 0),
+		created: r.received, hardExpiry: time.Unix(redemption.ExpiresAt, 0), pairedRelay: r.pairedRelay,
 	}
 	lease, err := pending.Accept(sealed, now)
 	if err != nil {

@@ -14,7 +14,7 @@ import (
 )
 
 func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
-	for _, scenario := range []string{"renewal", "revoked", "wrong generation"} {
+	for _, scenario := range []string{"renewal", "revoked", "wrong generation", "legacy pickup"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
@@ -35,7 +35,8 @@ func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
 						Recipient PublicRecipient           `json:"recipient"`
 						Auth      receiverProofRegistration `json:"receiver_auth"`
 					}
-					if json.NewDecoder(req.Body).Decode(&input) != nil || input.Contract != controlRedeemContract || input.Auth.ProfileNonce != profile {
+					if json.NewDecoder(req.Body).Decode(&input) != nil || input.Contract != controlRedeemContract ||
+						input.Auth.ProfileNonce != profile || input.Auth.Transport != "paired" {
 						t.Error("redemption did not register the staged profile")
 						return nil, ErrRejected
 					}
@@ -46,6 +47,9 @@ func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
 						return nil, ErrRejected
 					}
 					sealed = encryptedRecipient(t, input.Recipient)
+					if scenario != "legacy pickup" {
+						sealed.Mode, sealed.RendezvousURL = pairedRelayMode, ""
+					}
 					body := strings.Replace(fixtureReceiverRedemption(t), receiverRedeemContract, controlRedeemContract, 1)
 					return jsonResponse(http.StatusOK, body), nil
 				case origin + "/v1/quick/receiver-lease":
@@ -105,10 +109,21 @@ func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
 			defer redemption.Close()
 			defer issuer.Close()
 			_, lease, err := redemption.awaitReceiverLease(ctx, client, clock)
+			if scenario == "legacy pickup" {
+				if err != ErrRejected || lease != nil {
+					t.Fatal("paired invitation accepted a legacy rendezvous receipt")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer lease.Close()
+			if !lease.PairedRelay() ||
+				lease.AuthorizeUpgrade(upgrade(t, origin+"/ws/id"), now) != ErrRejected ||
+				lease.AuthorizeUpgrade(upgrade(t, origin+"/ws/relay"), now) != nil {
+				t.Fatal("paired lease admitted a route outside the relay")
+			}
 			launch, updates, err := issuer.open(ctx, ctx, client, func() {}, clock)
 			if scenario == "wrong generation" {
 				if err != ErrRejected || updates != nil || launch != "" {

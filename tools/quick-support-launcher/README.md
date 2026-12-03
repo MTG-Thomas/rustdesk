@@ -104,8 +104,11 @@ sockets after startup. The first frame on the dedicated control pipe is the
 bootstrap from redemption.
 
 The invited path registers an ephemeral Ed25519 proof key and the private
-profile nonce through `quick-support-redeem/3`. After encrypted lease pickup,
-it signs a request for the Worker-issued launch file and signs subsequent
+profile nonce through `quick-support-redeem/3` and opts in to paired relay.
+The Worker prepares both tickets under the same lease and pairs the sockets.
+After encrypted pickup, the launcher signs a request for the Worker-issued
+launch file and starts the contained child with a private relay pipe and
+a separate control pipe. It signs subsequent
 renewal requests in order. Renewal denial, malformed replies, expiry and
 cancellation close the control stream and stop the contained receiver. Signed
 release settings supply the trust pins. The receiver independently validates
