@@ -1,14 +1,11 @@
-//! Setup UI contract for Quick Support. This slice is fail-closed: sign-in is
-//! available only when the Provider coordinates were pinned into the signed
-//! release build, and enrollment still refuses until the issuer/deployment
-//! prerequisites exist. Neither path ever claims success it did not observe.
+//! Native setup for the release-pinned Provider and protected workstation identity.
 
 use crate::quick_support_provider_session::{open_system_browser, ProviderConfig, ProviderHost};
 use quick_support_guard::Denied;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, OnceLock};
 
-const UNAVAILABLE: &str = "release configuration and issuer deployment are not installed";
+const UNAVAILABLE: &str = "the Quick Support Provider is not configured in this build";
 const INVALID_RELEASE: &str = "the release configuration is invalid";
 
 /// Provider origin and workflow id pinned at build time into the signed release
@@ -24,17 +21,20 @@ const RELEASE_PROVIDER: Option<(&str, &str)> = match (
 };
 
 type ReleasePins = Option<(&'static str, &'static str)>;
+type SharedHost = Arc<Mutex<ProviderHost>>;
 
 struct Setup {
-    host: Option<Arc<Mutex<ProviderHost>>>,
+    host: Option<SharedHost>,
     release: ReleasePins,
     technician_id: Option<String>,
     signing_in: bool,
+    enrolling: bool,
+    enrollment_request: Option<uuid::Uuid>,
     detail: String,
     fingerprint: Option<String>,
 }
 
-fn release_host(release: ReleasePins) -> Option<Arc<Mutex<ProviderHost>>> {
+fn release_host(release: ReleasePins) -> Option<SharedHost> {
     let (origin, workflow_id) = release?;
     let config = ProviderConfig::new(origin, workflow_id).ok()?;
     Some(Arc::new(Mutex::new(ProviderHost::new(config))))
@@ -47,6 +47,8 @@ impl Setup {
             release: None,
             technician_id: None,
             signing_in: false,
+            enrolling: false,
+            enrollment_request: None,
             detail: UNAVAILABLE.into(),
             fingerprint: None,
         }
@@ -59,6 +61,8 @@ impl Setup {
             release: None,
             technician_id: None,
             signing_in: false,
+            enrolling: false,
+            enrollment_request: None,
             detail: "signed out".into(),
             fingerprint: None,
         }
@@ -75,6 +79,8 @@ impl Setup {
                 release,
                 technician_id: None,
                 signing_in: false,
+                enrolling: false,
+                enrollment_request: None,
                 detail: "signed out".into(),
                 fingerprint: None,
             },
@@ -89,7 +95,11 @@ impl Setup {
         if self.signing_in {
             return "signing_in";
         }
+        if self.enrolling {
+            return "enrolling";
+        }
         match &self.host {
+            Some(_) if self.fingerprint.is_some() => "enrolled",
             None => "unavailable",
             Some(_) if self.technician_id.is_some() => "signed_in",
             Some(_) => "signed_out",
@@ -108,7 +118,7 @@ impl Setup {
     }
 
     fn sign_in(&mut self) -> String {
-        if self.signing_in {
+        if self.signing_in || self.technician_id.is_some() {
             return self.status_json();
         }
         let Some(host) = self.host.clone() else {
@@ -116,6 +126,7 @@ impl Setup {
             return self.status_json();
         };
         self.signing_in = true;
+        self.enrollment_request = None;
         self.technician_id = None;
         self.fingerprint = None;
         self.detail = "waiting for browser sign-in".into();
@@ -139,23 +150,12 @@ impl Setup {
 
     /// Applies a finished sign-in. A completion from a host that has since
     /// been replaced (sign-out during sign-in) is ignored.
-    fn complete_sign_in(
-        &mut self,
-        host: &Arc<Mutex<ProviderHost>>,
-        succeeded: bool,
-        technician: Option<String>,
-    ) {
-        if !self
-            .host
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, host))
-        {
+    fn complete_sign_in(&mut self, host: &SharedHost, succeeded: bool, technician: Option<String>) {
+        if !self.is_current_host(host) {
             return;
         }
         self.signing_in = false;
-        if self.host.is_none() {
-            self.detail = "signed out".into();
-        } else if succeeded && technician.is_some() {
+        if succeeded && technician.is_some() {
             self.technician_id = technician;
             self.detail = "signed in".into();
         } else {
@@ -165,12 +165,16 @@ impl Setup {
         }
     }
 
+    fn is_current_host(&self, host: &SharedHost) -> bool {
+        self.host
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, host))
+    }
+
     fn sign_out(&mut self) -> String {
-        if self.signing_in {
-            // The worker holds the host lock; replace our reference instead of
-            // waiting. A fresh host from the same release pins keeps setup
-            // available, and the worker's completion is ignored because the
-            // host identity changed. Without pins the host is simply dropped.
+        if self.signing_in || self.enrolling {
+            // Detach the worker's host without waiting for browser or HTTP I/O.
+            // Detached operations cannot publish results into the new session.
             self.host = release_host(self.release);
         } else if let Some(host) = self.host.as_ref() {
             if let Ok(mut host) = host.lock() {
@@ -185,17 +189,36 @@ impl Setup {
         };
         self.fingerprint = None;
         self.signing_in = false;
+        self.enrolling = false;
+        self.enrollment_request = None;
         self.status_json()
     }
 
-    fn enroll(&mut self, request_id: &str) -> String {
-        if request_id.is_empty() || self.state() != "signed_in" {
-            self.detail = "sign in with an installed release configuration before enrolling".into();
-            return self.status_json();
+    fn begin_enrollment(&mut self) -> Option<(SharedHost, uuid::Uuid)> {
+        if self.state() != "signed_in" {
+            return None;
         }
-        // No enrollment is attempted in this fail-closed slice.
-        self.detail = "enrollment is not wired in this build".into();
-        self.status_json()
+        let host = self.host.clone()?;
+        let request = *self
+            .enrollment_request
+            .get_or_insert_with(uuid::Uuid::new_v4);
+        self.enrolling = true;
+        self.detail = "enrolling this workstation".into();
+        Some((host, request))
+    }
+
+    fn complete_enrollment(&mut self, host: &SharedHost, result: Result<String, &'static str>) {
+        if !self.enrolling || !self.is_current_host(host) {
+            return;
+        }
+        self.enrolling = false;
+        match result {
+            Ok(fingerprint) => {
+                self.fingerprint = Some(fingerprint);
+                self.detail = "this workstation is enrolled".into();
+            }
+            Err(detail) => self.detail = detail.into(),
+        }
     }
 }
 
@@ -226,13 +249,78 @@ pub(crate) fn sign_out() -> String {
     }
 }
 
-pub(crate) fn enroll(request_id: &str) -> String {
-    match service().lock() {
-        Ok(mut setup) => setup.enroll(request_id),
-        Err(_) => unavailable("setup state is unavailable"),
+#[cfg(windows)]
+pub(crate) fn enroll() -> String {
+    let Ok(mut setup) = service().lock() else {
+        return unavailable("setup state is unavailable");
+    };
+    if let Some((host, request)) = setup.begin_enrollment() {
+        let worker_host = host.clone();
+        let started = std::thread::Builder::new().spawn(move || {
+            let result = enroll_on_worker(&worker_host, request);
+            if let Ok(mut setup) = service().lock() {
+                setup.complete_enrollment(&worker_host, result);
+            }
+        });
+        if started.is_err() {
+            setup.complete_enrollment(&host, Err("enrollment could not start"));
+        }
     }
+    setup.status_json()
 }
 
+#[cfg(windows)]
+fn enroll_on_worker(host: &SharedHost, request: uuid::Uuid) -> Result<String, &'static str> {
+    use crate::{
+        quick_support_child::windows_parent::profile::workstation_store::WorkstationStore,
+        quick_support_key_store::initialize_explicitly,
+    };
+    use hbb_common::rand::{rngs::OsRng, RngCore as _};
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+    };
+
+    const SESSION: &str = "sign in again before enrolling";
+    const STORAGE: &str = "the protected workstation key could not be opened or saved";
+    let session_is_current = || {
+        service()
+            .lock()
+            .is_ok_and(|setup| setup.enrolling && setup.is_current_host(host))
+    };
+    let provider = host.lock().map_err(|_| SESSION)?;
+    if provider.technician_id().is_none() || !session_is_current() {
+        return Err(SESSION);
+    }
+
+    let runtime = hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "enrollment could not start")?;
+    let directory = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
+        .map_err(|_| STORAGE)?;
+    let path = unsafe { directory.to_string() };
+    unsafe { CoTaskMemFree(Some(directory.0.cast())) };
+    let root =
+        std::path::PathBuf::from(path.map_err(|_| STORAGE)?).join("MTG-QuickSupport-Workstation");
+    let mut store = WorkstationStore::open_or_create(&root).map_err(|_| STORAGE)?;
+    if !session_is_current() {
+        return Err(SESSION);
+    }
+    initialize_explicitly(&mut store, || {
+        let mut seed = [0; 32];
+        OsRng
+            .try_fill_bytes(&mut seed)
+            .map_err(std::io::Error::other)?;
+        Ok(seed)
+    })
+    .map_err(|_| STORAGE)?;
+
+    runtime
+        .block_on(provider.enroll_existing(&mut store, &request.to_string(), session_is_current))
+        .map(|workstation| workstation.fingerprint())
+        .map_err(|_| "enrollment could not be confirmed")
+}
 
 fn unavailable(detail: &str) -> String {
     json!({
@@ -305,13 +393,35 @@ mod tests {
     #[test]
     fn enrollment_is_refused_without_a_signed_in_host() {
         let mut setup = Setup::with_host(host());
-        let value: Value = serde_json::from_str(&setup.enroll("request")).unwrap();
-        assert_eq!(value["state"], "signed_out");
-        assert!(value["fingerprint"].is_null());
-        assert!(value["detail"].as_str().unwrap().contains("sign in"));
-        let mut fresh = Setup::new();
-        assert!(fresh.enroll("request").contains("unavailable"));
-        assert!(fresh.enroll("").contains("sign in"));
+        assert!(setup.begin_enrollment().is_none());
+        assert_eq!(state(&setup.status_json()).0, "signed_out");
+        assert!(Setup::new().begin_enrollment().is_none());
+    }
+
+    #[test]
+    fn enrollment_reuses_the_request_after_failure_and_ignores_late_results_after_sign_out() {
+        let mut setup = Setup::from_release(Some(("https://provider.example.test", WORKFLOW)));
+        let host = setup.host.clone().unwrap();
+        setup.complete_sign_in(&host, true, Some(WORKFLOW.into()));
+        let (_, request) = setup.begin_enrollment().unwrap();
+        assert_eq!(state(&setup.status_json()).0, "enrolling");
+        assert!(setup.begin_enrollment().is_none());
+        setup.complete_enrollment(&host, Err("enrollment could not be confirmed"));
+        assert_eq!(state(&setup.status_json()).0, "signed_in");
+        assert_eq!(setup.begin_enrollment().unwrap().1, request);
+
+        assert_eq!(state(&setup.sign_out()).0, "signed_out");
+        let current = setup.host.clone().unwrap();
+        setup.complete_sign_in(&current, true, Some(WORKFLOW.into()));
+        assert_ne!(setup.begin_enrollment().unwrap().1, request);
+        setup.complete_enrollment(&host, Ok("stale fingerprint".into()));
+        assert_eq!(state(&setup.status_json()).0, "enrolling");
+
+        let fingerprint = "a".repeat(64);
+        setup.complete_enrollment(&current, Ok(fingerprint.clone()));
+        let value: Value = serde_json::from_str(&setup.status_json()).unwrap();
+        assert_eq!(value["state"], "enrolled");
+        assert_eq!(value["fingerprint"], fingerprint);
     }
 
     #[test]
@@ -326,7 +436,10 @@ mod tests {
 
     #[test]
     fn release_pins_are_required_and_validated() {
-        assert_eq!(state(&Setup::from_release(None).status_json()).0, "unavailable");
+        assert_eq!(
+            state(&Setup::from_release(None).status_json()).0,
+            "unavailable"
+        );
         for pins in [
             ("http://provider.example.test", WORKFLOW),
             ("https://provider.example.test", "workflow"),

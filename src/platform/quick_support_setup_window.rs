@@ -4,7 +4,7 @@
 
 use crate::{
     quick_support_setup,
-    quick_support_setup_view::{Attempt, Begin, EnrollRequest, OpenResult, OpenSlot, State, View},
+    quick_support_setup_view::{Attempt, Begin, OpenResult, OpenSlot, State, View},
 };
 use std::{
     cell::RefCell,
@@ -90,7 +90,6 @@ fn tr(name: &str) -> String {
 struct Window {
     attempt: Arc<Attempt>,
     view: View,
-    request: EnrollRequest,
     last_poll: Instant,
     note: Option<String>,
 }
@@ -100,7 +99,7 @@ fn state_label(state: State) -> String {
         State::Unavailable => "Unavailable",
         State::SignedOut => "Signed out",
         State::SigningIn => "Signing in",
-        State::SignedIn => "Signed in",
+        State::SignedIn | State::Enrolling | State::Enrolled => "Signed in",
     })
 }
 
@@ -108,6 +107,9 @@ fn content(view: &View, note: Option<&str>) -> String {
     let mut text = view.detail.clone();
     if let Some(id) = &view.technician_id {
         text.push_str(&format!("\n\n{}: {id}", tr("Technician")));
+    }
+    if let Some(fingerprint) = &view.fingerprint {
+        text.push_str(&format!("\n\nSHA-256: {fingerprint}"));
     }
     if let Some(note) = note {
         text.push_str(&format!("\n\n{note}"));
@@ -153,7 +155,6 @@ impl Window {
     /// Applies a service status; returns whether anything visible changed.
     fn apply(&mut self, status: &str, note: Option<String>) -> bool {
         let view = View::parse(status);
-        self.request.observe(&view);
         let changed = view != self.view || note != self.note;
         self.view = view;
         self.note = note;
@@ -164,20 +165,9 @@ impl Window {
     fn click(&mut self, button: i32) -> Option<(String, Option<String>)> {
         let allowed = self.view.buttons();
         match button {
-            SIGN_IN if allowed.sign_in => {
-                self.request.reset();
-                Some((quick_support_setup::sign_in(), None))
-            }
-            SIGN_OUT if allowed.sign_out => {
-                self.request.reset();
-                Some((quick_support_setup::sign_out(), None))
-            }
-            ENROLL if allowed.enroll => {
-                let id = self
-                    .request
-                    .id(&self.view, || uuid::Uuid::new_v4().to_string())?;
-                Some((quick_support_setup::enroll(&id), None))
-            }
+            SIGN_IN if allowed.sign_in => Some((quick_support_setup::sign_in(), None)),
+            SIGN_OUT if allowed.sign_out => Some((quick_support_setup::sign_out(), None)),
+            ENROLL if allowed.enroll => Some((quick_support_setup::enroll(), None)),
             COPY_ID if allowed.copy_id => {
                 let id = self.view.technician_id.clone()?;
                 let copied = arboard::Clipboard::new()
@@ -263,14 +253,12 @@ unsafe extern "system" fn callback(
 
 fn run(attempt: Arc<Attempt>) {
     let initial = quick_support_setup::status();
-    let mut window = Window {
+    let window = Window {
         attempt: attempt.clone(),
         view: View::parse(&initial),
-        request: EnrollRequest::default(),
         last_poll: Instant::now(),
         note: None,
     };
-    window.request.observe(&window.view);
     let title = wide(&tr("Quick Support setup"));
     let instruction = wide(&state_label(window.view.state));
     let body = wide(&content(&window.view, None));
