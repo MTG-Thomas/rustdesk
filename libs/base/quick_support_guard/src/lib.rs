@@ -452,6 +452,7 @@ impl Admission {
 }
 
 mod control;
+pub mod technician;
 pub use control::{ConsentRequest, ControlIdentity, ControlSession};
 
 mod child;

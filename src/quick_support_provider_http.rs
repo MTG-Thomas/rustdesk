@@ -5,17 +5,13 @@ use crate::{
 };
 use quick_support_guard::Denied;
 use reqwest::{
-    blocking::Client,
     header::{HeaderValue, AUTHORIZATION},
     redirect::Policy,
-    Url,
+    Client, Url,
 };
-use std::{io::Read, time::Duration};
+use std::time::Duration;
 
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
-
-/// Configured only from the trusted Provider installation, never invitation input.
-/// Blocking HTTP for the native setup worker.
+/// Workflow HTTP pinned to the released Provider installation.
 pub(crate) struct ProviderEnrollmentHttp {
     client: Client,
     endpoint: Url,
@@ -48,7 +44,7 @@ impl ProviderEnrollmentHttp {
             .redirect(Policy::none())
             .no_proxy()
             .connect_timeout(Duration::from_secs(5))
-            .timeout(REQUEST_TIMEOUT)
+            .timeout(Duration::from_secs(25))
             .build()
             .map_err(|_| Denied)?;
         Ok(Self {
@@ -61,7 +57,7 @@ impl ProviderEnrollmentHttp {
     /// Setup coordinator: ordinary enrollment loads an existing protected key.
     /// Hold the store borrow (and therefore its pins) across the HTTP operation.
     /// The host must retain request_id before calling, including on uncertainty.
-    pub fn enroll_existing(
+    pub async fn enroll_existing(
         &self,
         store: &mut impl ProtectedKeyStore,
         request_id: &str,
@@ -71,14 +67,16 @@ impl ProviderEnrollmentHttp {
         let key = load_existing(store).map_err(|_| Denied)?;
         let attempt =
             EnrollmentAttempt::new(request_id, session.technician_id, session.context, &key)?;
-        let receipt = self.enroll(attempt, session.bearer, current_context)?;
+        let receipt = self
+            .enroll(attempt, session.bearer, current_context)
+            .await?;
         EnrolledWorkstation::enroll(key, session.technician_id, request_id, |_, _| Ok(receipt))
     }
 
     /// One POST, no application retry. The host supplies an existing Provider
     /// bearer and reads its live session/org context again after the response.
     /// HTTP success never proves technician eligibility or customer consent.
-    pub fn enroll(
+    pub async fn enroll(
         &self,
         attempt: EnrollmentAttempt,
         provider_bearer: &str,
@@ -91,13 +89,44 @@ impl ProviderEnrollmentHttp {
             .ok_or(Denied)?
             .to_owned();
         attempt.check_context(&request_id, &current_context())?;
-        let response = self
+        let body = self.post(authorization, &request).await?;
+        attempt.complete_http(
+            &self.workflow_id,
+            &request_id,
+            &current_context(),
+            200,
+            &body,
+        )
+    }
+
+    /// Send only to the configured workflow at the pinned origin.
+    #[cfg(windows)]
+    pub(crate) async fn run(
+        &self,
+        input: serde_json::Value,
+        session: ProviderSession<'_>,
+    ) -> Result<serde_json::Value, Denied> {
+        let request = serde_json::json!({
+            "workflow_id": self.workflow_id,
+            "sync": true,
+            "input_data": input,
+        });
+        let body = self.post(authorization(session.bearer)?, &request).await?;
+        crate::quick_support_enrollment::workflow_result(&self.workflow_id, 200, &body)
+    }
+
+    async fn post(
+        &self,
+        authorization: HeaderValue,
+        request: &serde_json::Value,
+    ) -> Result<Vec<u8>, Denied> {
+        let mut response = self
             .client
             .post(self.endpoint.clone())
-            .timeout(REQUEST_TIMEOUT)
             .header(AUTHORIZATION, authorization)
-            .json(&request)
+            .json(request)
             .send()
+            .await
             .map_err(|_| Denied)?;
         if response.status().as_u16() != 200
             || response
@@ -107,17 +136,13 @@ impl ProviderEnrollmentHttp {
             return Err(Denied);
         }
         let mut body = Vec::new();
-        response
-            .take(8193)
-            .read_to_end(&mut body)
-            .map_err(|_| Denied)?;
-        attempt.complete_http(
-            &self.workflow_id,
-            &request_id,
-            &current_context(),
-            200,
-            &body,
-        )
+        while let Some(chunk) = response.chunk().await.map_err(|_| Denied)? {
+            if chunk.len() > 8192 - body.len() {
+                return Err(Denied);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
     }
 }
 
@@ -158,7 +183,16 @@ mod tests {
     }
 
     #[test]
-    fn stale_session_refuses_before_sending_http() {
+    fn stale_session_refuses_before_the_future_can_send_http() {
+        use std::{
+            future::Future,
+            sync::Arc,
+            task::{Context, Poll, Wake, Waker},
+        };
+        struct Noop;
+        impl Wake for Noop {
+            fn wake(self: Arc<Self>) {}
+        }
         let path = std::env::temp_dir().join(format!("qs-http-preflight-{}", std::process::id()));
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -185,7 +219,7 @@ mod tests {
         let mut store = ExistingKey(Some(key));
         let client =
             ProviderEnrollmentHttp::new("https://provider.example.test", WORKFLOW).unwrap();
-        let result = client.enroll_existing(
+        let mut future = Box::pin(client.enroll_existing(
             &mut store,
             WORKFLOW,
             ProviderSession {
@@ -194,12 +228,26 @@ mod tests {
                 bearer: "fixture",
             },
             || "replaced-session".into(),
-        );
-        assert!(result.is_err());
+        ));
+        let waker = Waker::from(Arc::new(Noop));
+        let mut context = Context::from_waker(&waker);
+        assert!(matches!(
+            future.as_mut().poll(&mut context),
+            Poll::Ready(Err(_))
+        ));
     }
 
     #[test]
     fn unavailable_store_stops_before_authentication_or_http() {
+        use std::{
+            future::Future,
+            sync::Arc,
+            task::{Context, Poll, Wake, Waker},
+        };
+        struct Noop;
+        impl Wake for Noop {
+            fn wake(self: Arc<Self>) {}
+        }
         struct UnavailableStore(bool);
         impl ProtectedKeyStore for UnavailableStore {
             fn load(&mut self) -> std::io::Result<Option<quick_support_guard::WorkstationKey>> {
@@ -220,7 +268,7 @@ mod tests {
             ProviderEnrollmentHttp::new("https://provider.example.test", WORKFLOW).unwrap();
         for denied in [false, true] {
             let mut store = UnavailableStore(denied);
-            let result = client.enroll_existing(
+            let mut future = Box::pin(client.enroll_existing(
                 &mut store,
                 WORKFLOW,
                 ProviderSession {
@@ -229,8 +277,12 @@ mod tests {
                     bearer: "fixture",
                 },
                 || panic!("storage failure must precede authentication context access"),
-            );
-            assert!(result.is_err());
+            ));
+            let waker = Waker::from(Arc::new(Noop));
+            assert!(matches!(
+                future.as_mut().poll(&mut Context::from_waker(&waker)),
+                Poll::Ready(Err(_))
+            ));
         }
     }
 

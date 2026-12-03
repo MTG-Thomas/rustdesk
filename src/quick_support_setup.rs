@@ -293,6 +293,10 @@ fn enroll_on_worker(host: &SharedHost, request: uuid::Uuid) -> Result<String, &'
         return Err(SESSION);
     }
 
+    let runtime = hbb_common::tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "enrollment could not start")?;
     let directory = unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None) }
         .map_err(|_| STORAGE)?;
     let path = unsafe { directory.to_string() };
@@ -312,8 +316,8 @@ fn enroll_on_worker(host: &SharedHost, request: uuid::Uuid) -> Result<String, &'
     })
     .map_err(|_| STORAGE)?;
 
-    provider
-        .enroll_existing(&mut store, &request.to_string(), session_is_current)
+    runtime
+        .block_on(provider.enroll_existing(&mut store, &request.to_string(), session_is_current))
         .map(|workstation| workstation.fingerprint())
         .map_err(|_| "enrollment could not be confirmed")
 }

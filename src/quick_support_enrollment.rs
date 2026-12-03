@@ -61,29 +61,10 @@ impl EnrollmentAttempt {
         status: u16,
         body: &[u8],
     ) -> Result<EnrollmentReceipt, Denied> {
-        if status != 200 || body.len() > 8192 {
-            return Err(Denied);
-        }
-        let response: Value = serde_json::from_slice(body).map_err(|_| Denied)?;
-        if response.get("workflow_id").and_then(Value::as_str) != Some(workflow_id)
-            || uuid::Uuid::parse_str(workflow_id).is_err()
-            || response
-                .get("execution_id")
-                .and_then(Value::as_str)
-                .and_then(|id| uuid::Uuid::parse_str(id).ok())
-                .is_none()
-            || response.get("status").and_then(Value::as_str) != Some("Success")
-            || response.get("error").is_some_and(|error| !error.is_null())
-            || response
-                .get("error_type")
-                .is_some_and(|error| !error.is_null())
-        {
-            return Err(Denied);
-        }
         self.complete(
             answered_request_id,
             current_authentication_context,
-            response.get("result").ok_or(Denied)?,
+            &workflow_result(workflow_id, status, body)?,
         )
     }
 
@@ -128,4 +109,35 @@ impl EnrollmentAttempt {
             fingerprint: format!("{:x}", Sha256::digest(self.public_key.as_bytes())),
         })
     }
+}
+
+/// A terminal synchronous Provider execution for the exact release workflow.
+pub(crate) fn workflow_result(
+    workflow_id: &str,
+    status: u16,
+    body: &[u8],
+) -> Result<Value, Denied> {
+    if status != 200 || body.len() > 8192 {
+        return Err(Denied);
+    }
+    let mut response: Value = serde_json::from_slice(body).map_err(|_| Denied)?;
+    if response.get("workflow_id").and_then(Value::as_str) != Some(workflow_id)
+        || uuid::Uuid::parse_str(workflow_id).is_err()
+        || response
+            .get("execution_id")
+            .and_then(Value::as_str)
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .is_none()
+        || response.get("status").and_then(Value::as_str) != Some("Success")
+        || response.get("error").is_some_and(|error| !error.is_null())
+        || response
+            .get("error_type")
+            .is_some_and(|error| !error.is_null())
+    {
+        return Err(Denied);
+    }
+    response
+        .as_object_mut()
+        .and_then(|row| row.remove("result"))
+        .ok_or(Denied)
 }
