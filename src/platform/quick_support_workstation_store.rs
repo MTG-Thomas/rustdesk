@@ -9,24 +9,30 @@ use std::{
     },
     path::{Component, Path, PathBuf},
 };
-use windows::Win32::{
-    Foundation::{LocalFree, HANDLE, HLOCAL},
-    Security::{
-        Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-        EqualSid, GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
-    },
-    Storage::FileSystem::{
-        CreateFileW, GetDriveTypeW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE,
+use windows::{
+    core::{PCWSTR, PWSTR},
+    Win32::{
+        Foundation::{LocalFree, HANDLE, HLOCAL},
+        Security::{
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+                GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+            },
+            EqualSid, GetAce, ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION,
+            OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+            TOKEN_USER,
+        },
+        Storage::FileSystem::{
+            CreateDirectoryW, CreateFileW, GetDriveTypeW, GetFileInformationByHandle,
+            BY_HANDLE_FILE_INFORMATION, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
+            FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        },
     },
 };
 
-/// Source-only host component. The selected directory must already have the
-/// current user's protected owner-only inheritable ACL. No directory or key is
-/// generated here; explicit setup must separately supply and wipe an OS seed.
+/// Retains the current user's owner-only directory and key handles. Explicit
+/// setup supplies and wipes any new seed.
 pub struct WorkstationStore {
     root: PathBuf,
     directory: File,
@@ -43,27 +49,7 @@ fn denied() -> io::Error {
 
 impl WorkstationStore {
     pub fn open(root: &Path) -> io::Result<Self> {
-        if root.components().any(|c| matches!(c, Component::ParentDir)) {
-            return Err(denied());
-        }
-        let drive = super::super::origin::drive_root(root).map_err(|_| denied())?;
-        if unsafe { GetDriveTypeW(windows::core::PCWSTR(drive.as_ptr())) } != 3 {
-            return Err(denied());
-        }
-        let paths: Vec<_> = root.ancestors().collect();
-        if paths.len() > 64 {
-            return Err(denied());
-        }
-        let mut ancestors = Vec::new();
-        for path in paths.into_iter().rev() {
-            let file = OpenOptions::new()
-                .read(true)
-                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
-                .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-                .open(path)?;
-            super::information(HANDLE(file.as_raw_handle())).map_err(|_| denied())?;
-            ancestors.push(file);
-        }
+        let mut ancestors = pin_directories(root)?;
         let directory = ancestors.pop().ok_or_else(denied)?;
         super::owner_only(HANDLE(directory.as_raw_handle())).map_err(|_| denied())?;
         Ok(Self {
@@ -72,6 +58,24 @@ impl WorkstationStore {
             _ancestors: ancestors,
             key: None,
         })
+    }
+
+    /// Explicit setup may create a single private directory under an existing
+    /// pinned parent. It never changes an existing directory's permissions.
+    pub fn open_or_create(root: &Path) -> io::Result<Self> {
+        match Self::open(root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let parent = root.parent().ok_or_else(denied)?;
+                let _parent = pin_directories(parent)?;
+                match create_owner_directory(root) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error),
+                }
+                Self::open(root)
+            }
+            result => result,
+        }
     }
 
     pub fn load(&mut self) -> io::Result<Option<WorkstationKey>> {
@@ -144,6 +148,64 @@ impl WorkstationStore {
         file.sync_all()?;
         self.load()?.ok_or_else(denied)
     }
+}
+
+fn pin_directories(root: &Path) -> io::Result<Vec<File>> {
+    if root.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(denied());
+    }
+    let drive = super::super::origin::drive_root(root).map_err(|_| denied())?;
+    if unsafe { GetDriveTypeW(PCWSTR(drive.as_ptr())) } != 3 {
+        return Err(denied());
+    }
+    let paths: Vec<_> = root.ancestors().collect();
+    if paths.len() > 64 {
+        return Err(denied());
+    }
+    let mut ancestors = Vec::new();
+    for path in paths.into_iter().rev() {
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+            .open(path)?;
+        super::information(HANDLE(file.as_raw_handle())).map_err(|_| denied())?;
+        ancestors.push(file);
+    }
+    Ok(ancestors)
+}
+
+pub(super) fn create_owner_directory(root: &Path) -> io::Result<()> {
+    let buffer = super::current_user().map_err(|_| denied())?;
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    let mut sid = PWSTR::null();
+    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid) }.map_err(|_| denied())?;
+    let sid_string = unsafe { sid.to_string() };
+    unsafe { LocalFree(Some(HLOCAL(sid.0.cast()))) };
+    let sid_string = sid_string.map_err(|_| denied())?;
+    let sddl: Vec<u16> = format!("O:{sid_string}D:P(A;OICI;FA;;;{sid_string})")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+    }
+    .map_err(|_| denied())?;
+    let descriptor = super::Descriptor(descriptor);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0 .0,
+        bInheritHandle: false.into(),
+    };
+    let path: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&attributes)) }
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))
 }
 
 struct Descriptor {

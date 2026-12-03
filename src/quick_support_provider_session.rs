@@ -1,5 +1,4 @@
-//! Native Provider sign-in and enrollment host. Source-only: no startup route,
-//! UI, persisted token or live credential is installed by this module.
+//! Native Provider sign-in and enrollment host. The bearer lives only in memory.
 
 use crate::{
     quick_support_key_store::ProtectedKeyStore,
@@ -134,18 +133,24 @@ impl ProviderHost {
         Ok(())
     }
 
-    /// Ordinary enrollment uses the current login only. The caller retains the
-    /// request id before this call and reconciles an uncertain result.
+    /// Enrollment uses the current login only. The setup worker
+    /// retains the request id and checks that sign-out has not detached this host.
     pub async fn enroll_existing(
         &self,
         store: &mut impl ProtectedKeyStore,
         request_id: &str,
+        mut session_is_current: impl FnMut() -> bool,
     ) -> Result<EnrolledWorkstation, Denied> {
         let login = self.login.as_ref().ok_or(Denied)?;
-        let context = login.context.clone();
         self.config
             .enrollment()?
-            .enroll_existing(store, request_id, login.session(), || context.clone())
+            .enroll_existing(store, request_id, login.session(), || {
+                if session_is_current() {
+                    login.context.clone()
+                } else {
+                    String::new()
+                }
+            })
             .await
     }
 }

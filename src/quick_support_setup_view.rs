@@ -17,14 +17,16 @@ pub(crate) enum State {
     SignedOut,
     SigningIn,
     SignedIn,
+    Enrolling,
+    Enrolled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct View {
     pub state: State,
     pub detail: String,
-    /// Present only while signed in.
     pub technician_id: Option<String>,
+    pub fingerprint: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,12 +43,13 @@ impl View {
             state: State::Unavailable,
             detail: UNTRUSTED_STATUS.into(),
             technician_id: None,
+            fingerprint: None,
         }
     }
 
     /// Accepts only the states the setup service produces. Anything malformed
     /// or unexpected, including a signed-in status without an identity,
-    /// degrades to unavailable. Identity is dropped outside `signed_in`.
+    /// degrades to unavailable. Identity is dropped outside an active login.
     pub(crate) fn parse(status: &str) -> Self {
         let Ok(Value::Object(value)) = serde_json::from_str::<Value>(status) else {
             return Self::unavailable();
@@ -56,6 +59,8 @@ impl View {
             Some("signed_out") => State::SignedOut,
             Some("signing_in") => State::SigningIn,
             Some("signed_in") => State::SignedIn,
+            Some("enrolling") => State::Enrolling,
+            Some("enrolled") => State::Enrolled,
             _ => return Self::unavailable(),
         };
         let detail = match value.get("detail").and_then(Value::as_str) {
@@ -63,61 +68,47 @@ impl View {
             _ => return Self::unavailable(),
         };
         let technician_id = match state {
-            State::SignedIn => match value.get("technician_id").and_then(Value::as_str) {
-                Some(id) if !id.is_empty() => Some(id.to_owned()),
-                _ => return Self::unavailable(),
-            },
+            State::SignedIn | State::Enrolling | State::Enrolled => {
+                match value.get("technician_id").and_then(Value::as_str) {
+                    Some(id) if !id.is_empty() => Some(id.to_owned()),
+                    _ => return Self::unavailable(),
+                }
+            }
             _ => None,
+        };
+        let fingerprint = if state == State::Enrolled {
+            match value.get("fingerprint").and_then(Value::as_str) {
+                Some(value)
+                    if value.len() == 64
+                        && value.bytes().all(|digit| {
+                            digit.is_ascii_digit() || (b'a'..=b'f').contains(&digit)
+                        }) =>
+                {
+                    Some(value.to_owned())
+                }
+                _ => return Self::unavailable(),
+            }
+        } else {
+            None
         };
         Self {
             state,
             detail,
             technician_id,
+            fingerprint,
         }
     }
 
     pub(crate) fn buttons(&self) -> Buttons {
         Buttons {
             sign_in: self.state == State::SignedOut,
-            // Sign out also cancels an in-flight sign-in.
-            sign_out: matches!(self.state, State::SigningIn | State::SignedIn),
+            sign_out: matches!(
+                self.state,
+                State::SigningIn | State::SignedIn | State::Enrolling | State::Enrolled
+            ),
             enroll: self.state == State::SignedIn,
-            copy_id: self.state == State::SignedIn,
+            copy_id: self.technician_id.is_some(),
         }
-    }
-}
-
-/// The enrollment request id for one login context. It is reused for retries
-/// while the same technician stays signed in, and discarded on sign-out, a new
-/// sign-in or an identity change, so an id never crosses identities.
-#[derive(Debug, Default)]
-pub(crate) struct EnrollRequest {
-    technician_id: Option<String>,
-    request_id: Option<String>,
-}
-
-impl EnrollRequest {
-    /// Call with every applied status.
-    pub(crate) fn observe(&mut self, view: &View) {
-        if view.technician_id != self.technician_id {
-            self.technician_id = view.technician_id.clone();
-            self.request_id = None;
-        }
-    }
-
-    /// Call before a sign-in or sign-out action.
-    pub(crate) fn reset(&mut self) {
-        self.technician_id = None;
-        self.request_id = None;
-    }
-
-    /// The id to send with an Enroll click, or `None` when not signed in.
-    pub(crate) fn id(&mut self, view: &View, new_id: impl FnOnce() -> String) -> Option<String> {
-        self.observe(view);
-        if view.state != State::SignedIn {
-            return None;
-        }
-        Some(self.request_id.get_or_insert_with(new_id).clone())
     }
 }
 
@@ -281,7 +272,6 @@ mod tests {
     use super::*;
 
     const TECH: &str = "33333333-3333-4333-8333-333333333333";
-    const OTHER: &str = "44444444-4444-4444-8444-444444444444";
 
     fn status(state: &str, detail: &str, technician: Option<&str>) -> String {
         serde_json::json!({
@@ -329,10 +319,10 @@ mod tests {
 
     #[test]
     fn the_real_service_unavailable_status_parses() {
-        let raw = r#"{"state":"unavailable","detail":"release configuration and issuer deployment are not installed","technician_id":null,"fingerprint":null}"#;
+        let raw = r#"{"state":"unavailable","detail":"the Quick Support Provider is not configured in this build","technician_id":null,"fingerprint":null}"#;
         let view = View::parse(raw);
         assert_eq!(view.state, State::Unavailable);
-        assert!(view.detail.contains("release configuration"));
+        assert!(view.detail.contains("Quick Support Provider"));
     }
 
     #[test]
@@ -347,6 +337,7 @@ mod tests {
             state,
             detail: "d".into(),
             technician_id: id.map(str::to_owned),
+            fingerprint: None,
         };
         assert_eq!(view(State::Unavailable, None).buttons(), off);
         assert_eq!(
@@ -375,43 +366,23 @@ mod tests {
     }
 
     #[test]
-    fn enroll_request_id_is_reused_within_one_login_context_only() {
-        let signed_in = |id: &str| View::parse(&status("signed_in", "signed in", Some(id)));
-        let mut counter = 0;
-        let mut next = || {
-            counter += 1;
-            format!("req-{counter}")
-        };
-        let mut request = EnrollRequest::default();
-
-        assert_eq!(
-            request.id(&View::parse(&status("signed_out", "x", None)), &mut next),
-            None
-        );
-        let first = request.id(&signed_in(TECH), &mut next);
-        assert_eq!(first.as_deref(), Some("req-1"));
-        // A retry for the same technician reuses the id.
-        assert_eq!(request.id(&signed_in(TECH), &mut next), first);
-
-        // A different identity never inherits it.
-        assert_eq!(
-            request.id(&signed_in(OTHER), &mut next).as_deref(),
-            Some("req-2")
-        );
-
-        // Observing a sign-out discards it, so signing back in starts fresh.
-        request.observe(&View::parse(&status("signed_out", "x", None)));
-        assert_eq!(
-            request.id(&signed_in(OTHER), &mut next).as_deref(),
-            Some("req-3")
-        );
-
-        // An explicit sign-in or sign-out action discards it too.
-        request.reset();
-        assert_eq!(
-            request.id(&signed_in(OTHER), &mut next).as_deref(),
-            Some("req-4")
-        );
+    fn enrollment_progress_and_success_disable_resubmission() {
+        let in_progress = View::parse(&status("enrolling", "enrolling", Some(TECH)));
+        assert_eq!(in_progress.state, State::Enrolling);
+        let fingerprint = "a".repeat(64);
+        let result = serde_json::json!({
+            "state": "enrolled",
+            "detail": "this workstation is enrolled",
+            "technician_id": TECH,
+            "fingerprint": fingerprint,
+        });
+        let enrolled = View::parse(&result.to_string());
+        assert_eq!(enrolled.state, State::Enrolled);
+        assert_eq!(enrolled.fingerprint.as_deref(), Some(fingerprint.as_str()));
+        for view in [in_progress, enrolled] {
+            assert!(!view.buttons().enroll);
+            assert!(view.buttons().sign_out);
+        }
     }
 
     const NOW: Duration = Duration::ZERO;
