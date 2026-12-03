@@ -8,30 +8,22 @@ import (
 	"github.com/MTG-Thomas/rustdesk/tools/quick-support-launcher/internal/transport"
 )
 
-type ReceiverLaunchScope struct {
-	SessionID, Generation, ReceiverID, ProfileNonce string
-}
-
-// ReceiverAuthority gets the issuer-signed launch file within startup and
-// supplies subsequent signed controls for the same scope until lifetime ends.
-// The launcher passes no invitation, customer token or transport secret.
-type ReceiverAuthority func(startup, lifetime context.Context, scope ReceiverLaunchScope) (launch string, updates <-chan string, err error)
-
 // RunInvitedReceiver verifies and pins the release before consuming the invite.
 // The signed child verifies the launch file, each control and local consent.
-func RunInvitedReceiver(parent context.Context, release string, trust artifact.ReleaseTrust, invitation string, authority ReceiverAuthority) error {
-	if parent == nil || parent.Err() != nil || authority == nil {
+func RunInvitedReceiver(parent context.Context, release string, trust artifact.ReleaseTrust, invitation string) error {
+	if parent == nil || parent.Err() != nil {
 		return ErrStopped
 	}
 	return withStagedReceiver(parent, release, trust, func(staged stagedReceiver) error {
 		deadline := time.Now().Add(transport.ReceiverBootstrapWindow)
 		startup, stopStartup := context.WithDeadline(parent, deadline)
 		defer stopStartup()
-		redemption, err := transport.RedeemForReceiverLease(startup, invitation)
+		redemption, authority, err := transport.RedeemControlled(startup, invitation, staged.nonce)
 		if err != nil {
 			return ErrStopped
 		}
 		defer redemption.Close()
+		defer authority.Close()
 		receipt, lease, err := redemption.AwaitReceiverLease(startup)
 		if err != nil {
 			return ErrStopped
@@ -44,10 +36,7 @@ func RunInvitedReceiver(parent context.Context, release string, trust artifact.R
 		defer stopSession()
 		authorizedStartup, stopAuthorization := context.WithDeadline(lifetime, deadline)
 		defer stopAuthorization()
-		launch, updates, err := authority(authorizedStartup, lifetime, ReceiverLaunchScope{
-			SessionID: receipt.SessionID, Generation: receipt.Generation,
-			ReceiverID: receipt.ReceiverID, ProfileNonce: staged.nonce,
-		})
+		launch, updates, err := authority.Open(authorizedStartup, lifetime)
 		if err != nil || authorizedStartup.Err() != nil || updates == nil {
 			return ErrStopped
 		}
