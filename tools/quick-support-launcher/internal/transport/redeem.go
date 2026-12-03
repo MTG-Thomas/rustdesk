@@ -31,6 +31,7 @@ type Redemption struct {
 	deliveryToken  string
 	pickupDeadline time.Time
 	cancelPickup   context.CancelFunc
+	pairedRelay    bool
 }
 
 // RedemptionReceipt carries the Worker's session metadata and opaque material.
@@ -91,7 +92,7 @@ func redeemWithProof(ctx context.Context, link string, transport http.RoundTripp
 	if err != nil {
 		return nil, err
 	}
-	result := &Redemption{reply: reply, received: received, key: key}
+	result := &Redemption{reply: reply, received: received, key: key, pairedRelay: proof != nil && proof.Transport == "paired"}
 	if hasReceiverPickup(contract) {
 		// The Worker starts its control window after our request starts.
 		deadline := started.Add(ReceiverBootstrapWindow)

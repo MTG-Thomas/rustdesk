@@ -1,9 +1,6 @@
-// Private launcher invocations must never fall through to the ordinary server,
-// installer or GUI path while the authenticated child entry point is unavailable.
+// Private launcher invocations stay on the authenticated receiver path.
 
-/// Isolated private entry. Signed release configuration, parent verification and
-/// the issuer are not installed, so this always refuses; it must not fall through
-/// to ordinary startup while those prerequisites are missing.
+/// Safe fallback for unsupported private arguments or builds.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn private_launch() -> Option<Vec<String>> {
     None
@@ -15,6 +12,8 @@ pub(crate) fn is_private_launch(
         let arg = arg.as_ref().to_string_lossy();
         arg == "--quick-support-private-pipes"
             || arg.starts_with("--quick-support-private-pipes=")
+            || arg == "--quick-support-private-relay"
+            || arg.starts_with("--quick-support-private-relay=")
             || arg == "--quick-support-control-pipe"
             || arg.starts_with("--quick-support-control-pipe=")
     })

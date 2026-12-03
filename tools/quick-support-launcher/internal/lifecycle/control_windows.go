@@ -63,8 +63,12 @@ func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged st
 		return ErrStopped
 	}
 	defer control.Close()
-	var pipes [2]*privateipc.Pipe
-	var sockets [2]bridge
+	routes := []transport.Route{transport.Rendezvous, transport.Relay}
+	if lease.PairedRelay() {
+		routes = []transport.Route{transport.Relay}
+	}
+	pipes := make([]*privateipc.Pipe, len(routes))
+	sockets := make([]bridge, len(routes))
 	defer func() {
 		for i := range pipes {
 			if sockets[i] != nil {
@@ -75,7 +79,7 @@ func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged st
 			}
 		}
 	}()
-	for i, route := range []transport.Route{transport.Rendezvous, transport.Relay} {
+	for i, route := range routes {
 		pipes[i], err = privateipc.New()
 		if err != nil {
 			return ErrStopped
@@ -89,7 +93,12 @@ func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged st
 	if err != nil {
 		return ErrStopped
 	}
-	child, err := contained.StartSuspendedWithProfile(ctx, staged.executable, []string{"--quick-support-private-pipes", pipes[0].Path(), pipes[1].Path(), "--quick-support-control-pipe", control.Path()}, staged.path, profile)
+	args := []string{"--quick-support-private-relay", pipes[0].Path()}
+	if !lease.PairedRelay() {
+		args = []string{"--quick-support-private-pipes", pipes[0].Path(), pipes[1].Path()}
+	}
+	args = append(args, "--quick-support-control-pipe", control.Path())
+	child, err := contained.StartSuspendedWithProfile(ctx, staged.executable, args, staged.path, profile)
 	profileErr := windows.CloseHandle(profile)
 	if profileErr != nil && child != nil {
 		child.Close()
@@ -111,10 +120,14 @@ func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged st
 		return ErrStopped
 	}
 	defer windows.CloseHandle(handle)
-	return serveReceiverControl(ctx, cancel, child, handle, pipes, sockets, control, controls)
+	return serveReceiverRoutes(ctx, cancel, child, handle, pipes, sockets, control, controls)
 }
 
 func serveReceiverControl(ctx context.Context, cancel context.CancelFunc, child *contained.Child, handle windows.Handle, pipes [2]*privateipc.Pipe, sockets [2]bridge, control *privateipc.Pipe, source <-chan string) error {
+	return serveReceiverRoutes(ctx, cancel, child, handle, pipes[:], sockets[:], control, source)
+}
+
+func serveReceiverRoutes(ctx context.Context, cancel context.CancelFunc, child *contained.Child, handle windows.Handle, pipes []*privateipc.Pipe, sockets []bridge, control *privateipc.Pipe, source <-chan string) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -124,7 +137,7 @@ func serveReceiverControl(ctx context.Context, cancel context.CancelFunc, child 
 			receivercontrol.Forward(ctx, connection, source)
 		}
 	}()
-	serve(ctx, cancel, child, handle, pipes, sockets)
+	serveRoutes(ctx, cancel, child, handle, pipes, sockets)
 	cancel()
 	control.Close()
 	timer := time.NewTimer(10 * time.Second)
