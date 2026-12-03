@@ -70,6 +70,22 @@ checks this policy before login. No PR signing, private key export, customer roo
 installation or public distribution is enabled. The existing public-trust
 verification component remains unchanged.
 
+## Invitation redemption
+
+The native transport package accepts the exact invitation link emitted by the
+Quick Support landing page and makes one bounded HTTPS POST to the pinned
+Worker. It keeps the ephemeral RSA private key in memory so the next stage can
+accept a transport receipt encrypted to the same recipient. The handoff binds
+that recipient to the redeemed session and the next lease request. It rejects
+a second handoff, an expired redemption or a lease beyond the receiver expiry.
+
+The control envelope and customer token stay separate from the transport
+receipt. The receiver must still authenticate its independently signed launch
+configuration and control envelope and obtain local consent. A launcher entry
+point and an authorized delivery path for the receiver's sealed lease still
+need to be connected. No protocol registration or live redemption is exercised
+by this package's tests.
+
 ## Cloudflare ticket consumer
 
 The opt-in `internal/transport` package creates an ephemeral RSA-2048 recipient
