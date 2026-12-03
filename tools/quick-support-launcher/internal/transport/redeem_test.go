@@ -151,7 +151,7 @@ func TestRedemptionResponseRejectsAmbiguousAndExpiredMetadata(t *testing.T) {
 		success + "null",
 		strings.Repeat(" ", maxRedeemResponse) + success,
 	} {
-		if _, err := parseRedemption([]byte(input), now); err != ErrInvitation {
+		if _, _, err := parseRedemptionVersion([]byte(input), now, redeemContract); err != ErrInvitation {
 			t.Fatal("invalid response was accepted")
 		}
 	}

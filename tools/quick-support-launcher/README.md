@@ -79,12 +79,23 @@ accept a transport receipt encrypted to the same recipient. The handoff binds
 that recipient to the redeemed session and the next lease request. It rejects
 a second handoff, an expired redemption or a lease beyond the receiver expiry.
 
+For authority delivery, call `RedeemForReceiverLease` followed by
+`AwaitReceiverLease`. The launcher opts in to `quick-support-redeem/2` and keeps
+the pickup token in memory alongside the original RSA key. The Provider session
+owner prepares the lease for the redeemed receiver. The launcher sends the
+pickup token only to the pinned HTTPS pickup route and waits on a uniform 404
+at eight-second intervals, for at most the original 60-second bootstrap window.
+Successful pickup checks the receiver generation, exact session, lease ID,
+recipient, expiry and fixed WebSocket routes before transferring the capability
+once. Close or context cancellation stops pickup. A failed wait requires a fresh
+invitation rather than another redemption of the consumed code.
+
 The control envelope and customer token stay separate from the transport
 receipt. The receiver must still authenticate its independently signed launch
 configuration and control envelope and obtain local consent. A launcher entry
-point and an authorized delivery path for the receiver's sealed lease still
-need to be connected. No protocol registration or live redemption is exercised
-by this package's tests.
+point still needs to stage the verified release before redemption and supply the
+authoritative launch configuration and ongoing signed controls. The pickup
+fixture uses a synthetic Worker response and starts no child or device session.
 
 ## Cloudflare ticket consumer
 
