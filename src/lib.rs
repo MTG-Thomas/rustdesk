@@ -49,6 +49,8 @@ mod clipboard;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod core_main;
 mod quick_support_startup;
+#[cfg(all(windows, feature = "quick-support-child"))]
+mod quick_support_paired_args;
 #[cfg(feature = "quick-support-child")]
 pub mod quick_support_child;
 #[cfg(feature = "quick-support-child")]

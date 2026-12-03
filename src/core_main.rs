@@ -61,7 +61,7 @@ pub fn core_main() -> Option<CoreMainAction> {
     if crate::quick_support_startup::is_private_launch(std::env::args_os().skip(1)) {
         #[cfg(all(windows, feature = "quick-support-child"))]
         if let Some((relay, control)) =
-            crate::quick_support_startup::paired_pipes(std::env::args_os().skip(1))
+            crate::quick_support_paired_args::paired_pipes(std::env::args_os().skip(1))
         {
             return match run_private_receiver(&control, &relay) {
                 Ok(()) => None,
