@@ -11,7 +11,7 @@ use reqwest::{
 };
 use std::time::Duration;
 
-/// Synchronous workflow HTTP for a release-pinned Provider installation.
+/// Workflow HTTP pinned to the released Provider installation.
 pub(crate) struct ProviderEnrollmentHttp {
     client: Client,
     endpoint: Url,

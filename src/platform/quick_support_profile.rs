@@ -227,6 +227,35 @@ fn owner_only(handle: HANDLE) -> Result<(), Denied> {
     .ok()
     .map_err(|_| Denied)?;
     let descriptor = Descriptor(descriptor);
+    let buffer = current_user()?;
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    unsafe { EqualSid(owner, user.User.Sid) }.map_err(|_| Denied)?;
+    let mut control = 0;
+    let mut revision = 0;
+    unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) }
+        .map_err(|_| Denied)?;
+    if control & SE_DACL_PROTECTED.0 == 0 || acl.is_null() || unsafe { (*acl).AceCount } != 1 {
+        return Err(Denied);
+    }
+    let mut ace = std::ptr::null_mut();
+    unsafe { GetAce(acl, 0, &mut ace) }.map_err(|_| Denied)?;
+    let ace = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+    // ACCESS_ALLOWED_ACE_TYPE is zero. Require the exact inheritable owner-only ACL.
+    if ace.Header.AceType != 0
+        || u32::from(ace.Header.AceFlags) != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE).0
+    {
+        return Err(Denied);
+    }
+    unsafe {
+        EqualSid(
+            PSID(std::ptr::addr_of!(ace.SidStart).cast_mut().cast()),
+            user.User.Sid,
+        )
+    }
+    .map_err(|_| Denied)
+}
+
+fn current_user() -> Result<Vec<u64>, Denied> {
     let mut token = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }
         .map_err(|_| Denied)?;
@@ -255,106 +284,14 @@ fn owner_only(handle: HANDLE) -> Result<(), Denied> {
         )
     }
     .map_err(|_| Denied)?;
-    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-    unsafe { EqualSid(owner, user.User.Sid) }.map_err(|_| Denied)?;
-    let mut control = 0;
-    let mut revision = 0;
-    unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) }
-        .map_err(|_| Denied)?;
-    if control & SE_DACL_PROTECTED.0 == 0 || acl.is_null() || unsafe { (*acl).AceCount } != 1 {
-        return Err(Denied);
-    }
-    let mut ace = std::ptr::null_mut();
-    unsafe { GetAce(acl, 0, &mut ace) }.map_err(|_| Denied)?;
-    let ace = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
-    // ACCESS_ALLOWED_ACE_TYPE is zero. Require the exact inheritable owner-only ACL.
-    if ace.Header.AceType != 0
-        || u32::from(ace.Header.AceFlags) != (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE).0
-    {
-        return Err(Denied);
-    }
-    unsafe {
-        EqualSid(
-            PSID(std::ptr::addr_of!(ace.SidStart).cast_mut().cast()),
-            user.User.Sid,
-        )
-    }
-    .map_err(|_| Denied)
+    Ok(buffer)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        os::windows::{ffi::OsStrExt, io::AsHandle},
-        process::Command,
-    };
-    use windows::{
-        core::{PCWSTR, PWSTR},
-        Win32::{
-            Security::{
-                Authorization::{
-                    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-                },
-                SECURITY_ATTRIBUTES,
-            },
-            Storage::FileSystem::CreateDirectoryW,
-        },
-    };
+    use std::{os::windows::io::AsHandle, process::Command};
 
-    fn secure_directory(path: &Path) {
-        let mut token = HANDLE::default();
-        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.unwrap();
-        let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
-        let mut needed = 0;
-        let _ = unsafe {
-            GetTokenInformation(
-                HANDLE(token.as_raw_handle()),
-                TokenUser,
-                None,
-                0,
-                &mut needed,
-            )
-        };
-        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-        unsafe {
-            GetTokenInformation(
-                HANDLE(token.as_raw_handle()),
-                TokenUser,
-                Some(buffer.as_mut_ptr().cast()),
-                (buffer.len() * 8) as u32,
-                &mut needed,
-            )
-        }
-        .unwrap();
-        let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
-        let mut sid = PWSTR::null();
-        unsafe { ConvertSidToStringSidW(user.User.Sid, &mut sid) }.unwrap();
-        let sid_string = unsafe { sid.to_string() }.unwrap();
-        unsafe { LocalFree(Some(HLOCAL(sid.0.cast()))) };
-        let sddl: Vec<u16> = format!("O:{sid_string}D:P(A;OICI;FA;;;{sid_string})")
-            .encode_utf16()
-            .chain(Some(0))
-            .collect();
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(sddl.as_ptr()),
-                1,
-                &mut descriptor,
-                None,
-            )
-        }
-        .unwrap();
-        let descriptor = Descriptor(descriptor);
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0 .0,
-            bInheritHandle: false.into(),
-        };
-        let path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-        unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), Some(&attributes)) }.unwrap();
-    }
     #[test]
     fn workstation_store_pins_private_identity_and_refuses_replacement_or_corruption() {
         use super::workstation_store::WorkstationStore;
@@ -365,10 +302,9 @@ mod tests {
         let base =
             std::env::temp_dir().join(format!("qs-workstation-{}-{unique}", std::process::id()));
         std::fs::create_dir(&base).unwrap();
-        assert!(WorkstationStore::open(&base).is_err());
+        assert!(WorkstationStore::open_or_create(&base).is_err());
         let root = base.join("private");
-        secure_directory(&root);
-        let mut store = WorkstationStore::open(&root).unwrap();
+        let mut store = WorkstationStore::open_or_create(&root).unwrap();
         assert!(store.load().unwrap().is_none());
         let public =
             crate::quick_support_key_store::initialize_explicitly(&mut store, || Ok([9; 32]))
@@ -435,7 +371,7 @@ mod tests {
             std::env::temp_dir().join(format!("qs-profile-pin-{}-{unique}", std::process::id()));
         std::fs::create_dir(&base).unwrap();
         let root = base.join(format!("mtg-quick-support-{unique:064x}"));
-        secure_directory(&root);
+        workstation_store::create_owner_directory(&root).unwrap();
         let wrong = base.join(format!("mtg-quick-support-{}", "b".repeat(64)));
         std::fs::create_dir(&wrong).unwrap();
         for mode in ["private", "already-set"] {
