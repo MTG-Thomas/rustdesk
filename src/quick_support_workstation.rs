@@ -39,6 +39,10 @@ impl EnrolledWorkstation {
         Ok(Self { key })
     }
 
+    pub fn fingerprint(&self) -> String {
+        format!("{:x}", Sha256::digest(self.key.public_key().as_bytes()))
+    }
+
     pub fn login(&self, receiver: String, grant: String) -> Result<WorkstationLogin, Denied> {
         WorkstationLogin::new(receiver, grant, self.key.signer())
     }
