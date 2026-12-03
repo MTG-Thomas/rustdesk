@@ -88,6 +88,7 @@ fn claims() -> Value {
         "iss": ISSUER, "aud": "rustdesk-quick-support", "sub": TECHNICIAN,
         "session_id": SESSION, "generation": GENERATION, "receiver_id": RECEIVER,
         "workstation_key": URL_SAFE_NO_PAD.encode(SigningKey::from_bytes(&[9; 32]).verifying_key().to_bytes()),
+        "native_key": URL_SAFE_NO_PAD.encode(SigningKey::from_bytes(&[6; 32]).verifying_key().to_bytes()),
         "jti": URL_SAFE_NO_PAD.encode([5; 32]), "iat": 999, "nbf": 999, "exp": 1059,
     })
 }
@@ -165,6 +166,10 @@ fn accepts_only_a_signed_grant_and_uses_the_exact_native_challenge() {
             &opener,
         )
         .unwrap();
+    assert_eq!(
+        connection.native_key,
+        SigningKey::from_bytes(&[6; 32]).verifying_key().to_bytes()
+    );
     let challenge = "a".repeat(64);
     let (grant, proof) = connection
         .login
@@ -219,6 +224,8 @@ fn denies_receipt_substitution_and_expired_or_wrongly_scoped_grants() {
         ("exp", json!(1000)),
         ("iat", json!(960)),
         ("jti", json!(URL_SAFE_NO_PAD.encode([3; 32]))),
+        ("native_key", Value::Null),
+        ("native_key", json!(URL_SAFE_NO_PAD.encode([0; 32]))),
     ] {
         let mut changed = claims();
         changed[field] = value;

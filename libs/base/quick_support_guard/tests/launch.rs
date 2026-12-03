@@ -113,3 +113,26 @@ fn forged_cross_scope_and_malformed_launches_fail_terminally() {
     parts[1].replace_range(0..1, "A");
     assert!(verifier().verify(&parts.join("."), 1001).is_err());
 }
+
+#[test]
+fn signed_launch_carries_the_paired_key_and_refuses_an_invalid_key() {
+    let native_key = SigningKey::from_bytes(&[8; 32]).verifying_key().to_bytes();
+    let paired = resign(
+        |claims| claims["native_key"] = URL_SAFE_NO_PAD.encode(native_key).into(),
+        "rd-qs-launch+jwt",
+    );
+    assert_eq!(
+        verifier().verify(&paired, 1001).unwrap().native_key,
+        Some(native_key)
+    );
+    let malformed = resign(
+        |claims| claims["native_key"] = URL_SAFE_NO_PAD.encode([0; 32]).into(),
+        "rd-qs-launch+jwt",
+    );
+    assert!(verifier().verify(&malformed, 1001).is_err());
+    assert!(verifier()
+        .verify(&token(), 1001)
+        .unwrap()
+        .native_key
+        .is_none());
+}

@@ -13,6 +13,7 @@ pub struct ControlIdentity {
     pub session_id: String,
     pub generation: String,
     pub receiver_id: String,
+    pub native_key: Option<[u8; 32]>,
 }
 
 #[derive(Deserialize)]
@@ -185,6 +186,7 @@ impl ControlSession {
                     now,
                     monotonic,
                 )?;
+                receiver.native_key = self.identity.native_key;
                 self.renew(&mut receiver, &control, now, monotonic)?;
                 self.receiver = Some(receiver);
             }

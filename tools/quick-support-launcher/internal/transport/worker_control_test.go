@@ -14,12 +14,12 @@ import (
 )
 
 func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
-	for _, scenario := range []string{"renewal", "revoked", "wrong generation", "legacy pickup"} {
+	for _, scenario := range []string{"renewal", "revoked", "wrong generation", "wrong native key", "legacy pickup"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			profile := strings.Repeat("a", 64)
-			var receiverKey []byte
+			var receiverKey, nativePublic []byte
 			var sealed receipt
 			var called int
 			client := redemptionTransport(func(req *http.Request) (*http.Response, error) {
@@ -44,6 +44,11 @@ func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
 					receiverKey, err = base64.RawURLEncoding.DecodeString(input.Auth.PublicKey)
 					if err != nil || len(receiverKey) != ed25519.PublicKeySize {
 						t.Error("expected an ephemeral receiver proof key")
+						return nil, ErrRejected
+					}
+					nativePublic, err = base64.RawURLEncoding.DecodeString(input.Auth.NativeKey)
+					if err != nil || len(nativePublic) != ed25519.PublicKeySize || bytes.Equal(receiverKey, nativePublic) {
+						t.Error("expected a separate native receiver identity")
 						return nil, ErrRejected
 					}
 					sealed = encryptedRecipient(t, input.Recipient)
@@ -87,9 +92,13 @@ func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
 					if called == 4 {
 						field, expiry = "control", now.Add(59*time.Second)
 					}
+					nativeKey := base64.RawURLEncoding.EncodeToString(nativePublic)
+					if scenario == "wrong native key" {
+						nativeKey = base64.RawURLEncoding.EncodeToString(receiverKey)
+					}
 					body, err := json.Marshal(map[string]any{
 						"contract": receiverControlContract, "generation": generation, "sequence": input.Sequence,
-						field: fixtureIssuerToken(t, profile, input.Action, input.Sequence, expiry),
+						field: fixtureIssuerToken(t, profile, nativeKey, input.Action, input.Sequence, expiry),
 					})
 					if err != nil {
 						t.Error(err)
@@ -125,15 +134,25 @@ func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
 				t.Fatal("paired lease admitted a route outside the relay")
 			}
 			launch, updates, err := issuer.open(ctx, ctx, client, func() {}, clock)
-			if scenario == "wrong generation" {
-				if err != ErrRejected || updates != nil || launch != "" {
-					t.Fatal("startup accepted a mismatched receiver generation")
+			if scenario == "wrong generation" || scenario == "wrong native key" {
+				if err != ErrRejected || updates != nil || launch != "" || issuer.TakeNativeSeed() != nil {
+					t.Fatal("startup accepted a mismatched receiver binding")
 				}
 				return
 			}
 			if err != nil || launch == "" {
 				t.Fatal("failed to obtain scope-bound launch configuration", err)
 			}
+			seed := issuer.TakeNativeSeed()
+			if seed == nil {
+				t.Fatal("accepted launch did not yield a native seed")
+			}
+			nativePrivate := ed25519.NewKeyFromSeed(seed[:])
+			if !bytes.Equal(nativePrivate[ed25519.SeedSize:], nativePublic) || issuer.TakeNativeSeed() != nil {
+				t.Fatal("private handoff was mismatched or reusable")
+			}
+			clear(nativePrivate)
+			clear(seed[:])
 			select {
 			case update, active := <-updates:
 				if scenario == "renewal" && (!active || update == "") {
@@ -152,11 +171,11 @@ func TestWorkerAuthorityBindsLaunchAndRenewalToStagedProfile(t *testing.T) {
 	}
 }
 
-func fixtureIssuerToken(t *testing.T, profile, action string, sequence int64, expires time.Time) string {
+func fixtureIssuerToken(t *testing.T, profile, nativeKey, action string, sequence int64, expires time.Time) string {
 	t.Helper()
 	claims, err := json.Marshal(map[string]any{
 		"session_id": session, "generation": otherID, "receiver_id": requestID,
-		"profile_nonce": profile, "action": action, "sequence": sequence, "exp": expires.Unix(),
+		"profile_nonce": profile, "native_key": nativeKey, "action": action, "sequence": sequence, "exp": expires.Unix(),
 	})
 	if err != nil {
 		t.Error(err)

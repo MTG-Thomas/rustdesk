@@ -24,17 +24,20 @@ type receiverProofRegistration struct {
 	PublicKey    string `json:"public_key"`
 	ProfileNonce string `json:"profile_nonce"`
 	Transport    string `json:"transport"`
+	NativeKey    string `json:"native_key"`
 }
 
 type ReceiverControl struct {
-	mu      sync.Mutex
-	private ed25519.PrivateKey
-	scope   receiverControlScope
+	mu          sync.Mutex
+	private     ed25519.PrivateKey
+	scope       receiverControlScope
+	nativeSeed  *[ed25519.SeedSize]byte
+	launchReady bool
 }
 
 type receiverControlScope struct {
-	session, generation, receiver, profile, delivery string
-	expires                                          time.Time
+	session, generation, receiver, profile, delivery, nativeKey string
+	expires                                                     time.Time
 }
 
 func hasReceiverPickup(contract string) bool {
@@ -60,17 +63,28 @@ func redeemControlled(ctx context.Context, link, profile string, client http.Rou
 	if err != nil {
 		return nil, nil, ErrInvitation
 	}
+	nativePublic, nativePrivate, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		clear(private)
+		return nil, nil, ErrInvitation
+	}
+	defer clear(nativePrivate)
+	nativeKey := base64.RawURLEncoding.EncodeToString(nativePublic)
 	redemption, err := redeemWithProof(ctx, link, client, now, controlRedeemContract, &receiverProofRegistration{
-		PublicKey: base64.RawURLEncoding.EncodeToString(public), ProfileNonce: profile, Transport: "paired",
+		PublicKey: base64.RawURLEncoding.EncodeToString(public), ProfileNonce: profile,
+		Transport: "paired", NativeKey: nativeKey,
 	})
 	if err != nil {
 		clear(private)
 		return nil, nil, err
 	}
 	receipt := redemption.reply
-	return redemption, &ReceiverControl{private: private, scope: receiverControlScope{
+	nativeSeed := new([ed25519.SeedSize]byte)
+	copy(nativeSeed[:], nativePrivate[:ed25519.SeedSize])
+	return redemption, &ReceiverControl{private: private, nativeSeed: nativeSeed, scope: receiverControlScope{
 		session: receipt.SessionID, generation: receipt.Generation, receiver: receipt.ReceiverID,
-		profile: profile, delivery: redemption.deliveryToken, expires: time.Unix(receipt.ExpiresAt, 0),
+		profile: profile, delivery: redemption.deliveryToken, nativeKey: nativeKey,
+		expires: time.Unix(receipt.ExpiresAt, 0),
 	}}, nil
 }
 
@@ -79,7 +93,24 @@ func (c *ReceiverControl) Close() {
 	defer c.mu.Unlock()
 	clear(c.private)
 	c.private = nil
+	if c.nativeSeed != nil {
+		clear(c.nativeSeed[:])
+		c.nativeSeed = nil
+	}
+	c.launchReady = false
 	c.scope = receiverControlScope{}
+}
+
+// TakeNativeSeed moves the session's private seed to the verified child pipe.
+func (c *ReceiverControl) TakeNativeSeed() *[ed25519.SeedSize]byte {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.launchReady {
+		return nil
+	}
+	seed := c.nativeSeed
+	c.nativeSeed = nil
+	return seed
 }
 
 func (c *ReceiverControl) String() string   { return "QuickSupportReceiverControl(redacted)" }
@@ -115,6 +146,9 @@ func (c *ReceiverControl) open(startup, lifetime context.Context, client http.Ro
 		closeIdle()
 		return "", nil, ErrRejected
 	}
+	c.mu.Lock()
+	c.launchReady = c.nativeSeed != nil
+	c.mu.Unlock()
 	updates := make(chan string)
 	go func() {
 		defer close(updates)
@@ -206,13 +240,14 @@ func (s receiverControlScope) parse(raw []byte, action string, sequence int64, n
 		Generation string `json:"generation"`
 		Receiver   string `json:"receiver_id"`
 		Profile    string `json:"profile_nonce"`
+		NativeKey  string `json:"native_key"`
 		Action     string `json:"action"`
 		Sequence   int64  `json:"sequence"`
 		Expires    int64  `json:"exp"`
 	}
 	if err != nil || json.Unmarshal(payload, &claims) != nil || claims.Session != s.session ||
 		claims.Generation != s.generation || claims.Receiver != s.receiver ||
-		(action == "launch" && claims.Profile != s.profile) ||
+		(action == "launch" && (claims.Profile != s.profile || claims.NativeKey != s.nativeKey)) ||
 		(action == "renew" && (claims.Action != action || claims.Sequence != sequence)) {
 		return "", time.Time{}, ErrRejected
 	}

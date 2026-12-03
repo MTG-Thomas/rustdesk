@@ -84,6 +84,8 @@ mod quick_support_setup_view;
 mod quick_support_setup_window;
 #[cfg(feature = "quick-support-child")]
 mod quick_support_receiver;
+#[cfg(feature = "quick-support-child")]
+mod quick_support_peer_exchange;
 #[cfg(all(windows, feature = "quick-support-child"))]
 #[path = "platform/quick_support_async_pipe.rs"]
 mod quick_support_async_pipe;

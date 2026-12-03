@@ -76,6 +76,7 @@ impl Fixture {
             generation: GENERATION.into(),
             receiver_id: "123456789".into(),
             workstation_key: URL_SAFE_NO_PAD.encode(self.workstation.verifying_key().to_bytes()),
+            native_key: None,
             jti: URL_SAFE_NO_PAD.encode([11; 32]),
             iat: 1000,
             nbf: 1000,

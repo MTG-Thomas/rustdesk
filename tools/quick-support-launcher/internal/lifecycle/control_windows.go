@@ -36,12 +36,12 @@ func RunWithReceiverControl(parent context.Context, release string, trust artifa
 		if err != nil {
 			return ErrStopped
 		}
-		return runStagedReceiver(ctx, cancel, staged, lease, launch, controls, time.Time{})
+		return runStagedReceiver(ctx, cancel, staged, lease, launch, controls, time.Time{}, nil)
 	})
 }
 
-func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged stagedReceiver, lease *transport.Lease, launch string, controls <-chan string, startupDeadline time.Time) (result error) {
-	if len(launch) == 0 || len(launch) > 4096 || controls == nil || ctx.Err() != nil ||
+func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged stagedReceiver, lease *transport.Lease, launch string, controls <-chan string, startupDeadline time.Time, seed *[32]byte) (result error) {
+	if lease.PairedRelay() != (seed != nil) || len(launch) == 0 || len(launch) > 4096 || controls == nil || ctx.Err() != nil ||
 		(!startupDeadline.IsZero() && !time.Now().Before(startupDeadline)) {
 		return ErrStopped
 	}
@@ -120,21 +120,34 @@ func runStagedReceiver(ctx context.Context, cancel context.CancelFunc, staged st
 		return ErrStopped
 	}
 	defer windows.CloseHandle(handle)
-	return serveReceiverRoutes(ctx, cancel, child, handle, pipes, sockets, control, controls)
+	return serveReceiverRoutes(ctx, cancel, child, handle, pipes, sockets, control, controls, seed)
 }
 
 func serveReceiverControl(ctx context.Context, cancel context.CancelFunc, child *contained.Child, handle windows.Handle, pipes [2]*privateipc.Pipe, sockets [2]bridge, control *privateipc.Pipe, source <-chan string) error {
-	return serveReceiverRoutes(ctx, cancel, child, handle, pipes[:], sockets[:], control, source)
+	return serveReceiverRoutes(ctx, cancel, child, handle, pipes[:], sockets[:], control, source, nil)
 }
 
-func serveReceiverRoutes(ctx context.Context, cancel context.CancelFunc, child *contained.Child, handle windows.Handle, pipes []*privateipc.Pipe, sockets []bridge, control *privateipc.Pipe, source <-chan string) error {
+func serveReceiverRoutes(ctx context.Context, cancel context.CancelFunc, child *contained.Child, handle windows.Handle, pipes []*privateipc.Pipe, sockets []bridge, control *privateipc.Pipe, source <-chan string, seed *[32]byte) error {
+	var preface *[32]byte
+	if seed != nil {
+		preface = new([32]byte)
+		copy(preface[:], seed[:])
+		clear(seed[:])
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer cancel()
+		if preface != nil {
+			defer clear(preface[:])
+		}
 		connection, err := control.AcceptChild(ctx, handle)
 		if err == nil {
-			receivercontrol.Forward(ctx, connection, source)
+			if preface == nil {
+				receivercontrol.Forward(ctx, connection, source)
+			} else {
+				receivercontrol.ForwardPaired(ctx, connection, source, preface)
+			}
 		}
 	}()
 	serveRoutes(ctx, cancel, child, handle, pipes, sockets)

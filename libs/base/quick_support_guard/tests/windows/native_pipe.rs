@@ -85,6 +85,7 @@ fn identity() -> Result<(ControlIdentity, String), Denied> {
             session_id: f["session_id"].as_str().unwrap().into(),
             generation: f["generation"].as_str().unwrap().into(),
             receiver_id: f["receiver_id"].as_str().unwrap().into(),
+            native_key: None,
         },
         "01234567890123456789012345678901".into(),
     ))
