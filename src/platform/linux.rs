@@ -18,7 +18,7 @@ use hbb_common::{
     libc::{c_char, c_int, c_long, c_uint, c_ulong, c_void},
     log,
     regex::{Captures, Regex},
-    users::{get_user_by_name, os::unix::UserExt},
+    uzers::{get_user_by_name, os::unix::UserExt},
 };
 use base::message_proto::{DisplayInfo, Resolution};
 use libxdo_sys::{self, xdo_t, Window};
