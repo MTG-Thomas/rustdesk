@@ -104,11 +104,15 @@ handshakes. The transport lease bounds connected
 sockets after startup. The first frame on the dedicated control pipe is the
 bootstrap from redemption.
 
-The launcher entry point needs an authenticated `ReceiverAuthority` that
-supplies the signed launch file for the exact session, receiver, generation and
-profile nonce, then delivers subsequent signed controls. Signed release settings
-supply the trust pins. The receiver independently validates the launch file
-and every control, and requires local consent before privileged dispatch.
+The invited path registers an ephemeral Ed25519 proof key and the private
+profile nonce through `quick-support-redeem/3`. After encrypted lease pickup,
+it signs a request for the Worker-issued launch file and signs subsequent
+renewal requests in order. Renewal denial, malformed replies, expiry and
+cancellation close the control stream and stop the contained receiver. Signed
+release settings supply the trust pins. The receiver independently validates
+the launch file and every control, and requires local consent before
+privileged dispatch. The installed launcher entry point and configured pilot
+release still need packaging and acceptance.
 
 ## Cloudflare ticket consumer
 

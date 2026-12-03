@@ -58,6 +58,10 @@ func redeem(ctx context.Context, link string, transport http.RoundTripper, now f
 }
 
 func redeemVersion(ctx context.Context, link string, transport http.RoundTripper, now func() time.Time, contract string) (*Redemption, error) {
+	return redeemWithProof(ctx, link, transport, now, contract, nil)
+}
+
+func redeemWithProof(ctx context.Context, link string, transport http.RoundTripper, now func() time.Time, contract string, proof *receiverProofRegistration) (*Redemption, error) {
 	code, ok := strings.CutPrefix(link, invitationLink)
 	if !ok || len(code) != 8 || ctx == nil || ctx.Err() != nil {
 		return nil, ErrInvitation
@@ -73,10 +77,11 @@ func redeemVersion(ctx context.Context, link string, transport http.RoundTripper
 		return nil, ErrInvitation
 	}
 	body, err := json.Marshal(struct {
-		Contract  string          `json:"contract"`
-		Code      string          `json:"code"`
-		Recipient PublicRecipient `json:"recipient"`
-	}{contract, code, publicRecipient(key)})
+		Contract  string                     `json:"contract"`
+		Code      string                     `json:"code"`
+		Recipient PublicRecipient            `json:"recipient"`
+		Proof     *receiverProofRegistration `json:"receiver_auth,omitempty"`
+	}{contract, code, publicRecipient(key), proof})
 	if err != nil {
 		return nil, ErrInvitation
 	}
@@ -92,7 +97,7 @@ func redeemVersion(ctx context.Context, link string, transport http.RoundTripper
 		return nil, err
 	}
 	result := &Redemption{reply: reply, received: received, key: key}
-	if contract == receiverRedeemContract {
+	if hasReceiverPickup(contract) {
 		// The Worker starts its control window after our request starts.
 		deadline := started.Add(ReceiverBootstrapWindow)
 		expiry := time.Unix(reply.ExpiresAt, 0)
@@ -152,7 +157,7 @@ func parseRedemptionVersion(raw []byte, now time.Time, contract string) (Redempt
 	}
 
 	names := []string{"contract", "session_id", "generation", "receiver_id", "expires_at", "control", "customer_token"}
-	if contract == receiverRedeemContract {
+	if hasReceiverPickup(contract) {
 		names = append(names, "delivery_token")
 	}
 	var fields map[string]json.RawMessage
@@ -174,7 +179,7 @@ func parseRedemptionVersion(raw []byte, now time.Time, contract string) (Redempt
 		return RedemptionReceipt{}, "", ErrInvitation
 	}
 	var token string
-	if contract == receiverRedeemContract &&
+	if hasReceiverPickup(contract) &&
 		(json.Unmarshal(fields["delivery_token"], &token) != nil || !compactFields(token, 2, 512)) {
 		return RedemptionReceipt{}, "", ErrInvitation
 	}
