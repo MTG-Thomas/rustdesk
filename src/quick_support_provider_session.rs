@@ -6,6 +6,7 @@ use crate::{
     quick_support_provider_http::{ProviderEnrollmentHttp, ProviderSession},
     quick_support_workstation::EnrolledWorkstation,
 };
+use hbb_common::tokio_util::sync::CancellationToken;
 use quick_support_guard::Denied;
 use reqwest::{
     blocking::Client,
@@ -68,6 +69,7 @@ pub(crate) struct ProviderLogin {
     technician_id: String,
     context: String,
     bearer: String,
+    cancellation: CancellationToken,
 }
 
 impl ProviderLogin {
@@ -77,6 +79,12 @@ impl ProviderLogin {
             context: &self.context,
             bearer: &self.bearer,
         }
+    }
+}
+
+impl Drop for ProviderLogin {
+    fn drop(&mut self) {
+        self.cancellation.cancel();
     }
 }
 
@@ -223,7 +231,7 @@ impl ProviderHost {
         &self,
         pending: PendingTechnician,
         store: &mut impl ProtectedKeyStore,
-    ) -> Result<quick_support_guard::technician::PreparedTechnician, Denied> {
+    ) -> Result<crate::quick_support_relay::PairedStart, Denied> {
         use hbb_common::tokio::time::timeout_at;
         use quick_support_guard::technician::TechnicianIdentity;
 
@@ -249,10 +257,11 @@ impl ProviderHost {
         if Instant::now() >= pending.deadline {
             return Err(Denied);
         }
-        pending.attempt.accept_grant(
+        let received = wall_millis()?;
+        let prepared = pending.attempt.accept_grant(
             response,
             pending.relay,
-            wall_millis()?,
+            received,
             TechnicianIdentity {
                 issuer: pending.issuer,
                 issuer_key: &pending.issuer_key,
@@ -260,7 +269,19 @@ impl ProviderHost {
                 workstation,
             },
             &pending.recipient,
-        )
+        )?;
+        let grant_remaining = prepared
+            .grant_expires_at
+            .checked_mul(1000)
+            .and_then(|exp| exp.checked_sub(received))
+            .ok_or(Denied)?;
+        Ok(crate::quick_support_relay::PairedStart {
+            prepared,
+            cancellation: login.cancellation.clone(),
+            technician_id: login.technician_id.clone(),
+            relay_deadline: pending.deadline.into(),
+            grant_deadline: (Instant::now() + Duration::from_millis(grant_remaining)).into(),
+        })
     }
 }
 
@@ -347,6 +368,7 @@ fn bifrost_login(
         technician_id,
         context: Uuid::new_v4().to_string(),
         bearer,
+        cancellation: CancellationToken::new(),
     })
 }
 
@@ -635,6 +657,7 @@ mod tests {
             technician_id: "33333333-3333-4333-8333-333333333333".into(),
             context: "context".into(),
             bearer: "secret-bearer".into(),
+            cancellation: CancellationToken::new(),
         });
         assert!(host.replace_login(Err(Denied)).is_err());
         assert!(host.technician_id().is_none());
@@ -680,14 +703,17 @@ mod tests {
             technician_id: "33333333-3333-4333-8333-333333333333".into(),
             context: "context".into(),
             bearer: "secret-bearer".into(),
+            cancellation: CancellationToken::new(),
         });
         assert_eq!(
             host.technician_id(),
             Some("33333333-3333-4333-8333-333333333333")
         );
         assert!(!format!("{:?}", host.login.as_ref().unwrap()).contains("secret-bearer"));
+        let cancellation = host.login.as_ref().unwrap().cancellation.clone();
         host.logout();
         assert!(host.technician_id().is_none());
+        assert!(cancellation.is_cancelled());
     }
 
     #[test]

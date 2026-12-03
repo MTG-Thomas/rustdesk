@@ -390,6 +390,38 @@ impl Client {
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);
+        #[cfg(feature = "quick-support-child")]
+        {
+            let handler = interface.get_lch();
+            let start = handler
+                .write()
+                .map_err(|_| quick_support_guard::Denied)?
+                .paired_route
+                .take()?;
+            if let Some(start) = start {
+                if config::is_incoming_only()
+                    || conn_type != ConnType::DEFAULT_CONN
+                    || start.prepared.receiver_id != peer
+                {
+                    return Err(quick_support_guard::Denied.into());
+                }
+                let (stream, login, native_key) = start.open().await?;
+                handler
+                    .write()
+                    .map_err(|_| quick_support_guard::Denied)?
+                    .paired_login = Some(login);
+                return Ok((
+                    (
+                        stream,
+                        false,
+                        Some(native_key.to_vec()),
+                        None,
+                        "Quick Support relay",
+                    ),
+                    (0, String::new()),
+                ));
+            }
+        }
         match Self::_start(peer, key, token, conn_type, interface.clone()).await {
             Err(err) => {
                 let err_str = err.to_string();
@@ -2833,6 +2865,10 @@ struct ConnToken {
 pub struct LoginConfigHandler {
     #[cfg(feature = "quick-support-child")]
     quick_support_login: Option<quick_support_guard::WorkstationLogin>,
+    #[cfg(feature = "quick-support-child")]
+    paired_route: crate::quick_support_relay::Route,
+    #[cfg(feature = "quick-support-child")]
+    paired_login: Option<crate::quick_support_relay::PairedLogin>,
     id: String,
     pub conn_type: ConnType,
     pub is_terminal_admin: bool,
@@ -3050,9 +3086,59 @@ impl LoginConfigHandler {
         }
     }
 
+    pub(crate) fn is_paired_quick_support(&self) -> bool {
+        #[cfg(feature = "quick-support-child")]
+        return self.paired_route.is_paired();
+        #[cfg(not(feature = "quick-support-child"))]
+        false
+    }
+
+    #[cfg(feature = "quick-support-child")]
+    pub(crate) fn initialize_paired_quick_support(
+        &mut self,
+        start: crate::quick_support_relay::PairedStart,
+        adapter_luid: Option<i64>,
+    ) {
+        *self = Self {
+            id: start.prepared.receiver_id.clone(),
+            conn_type: ConnType::DEFAULT_CONN,
+            session_id: rand::random::<u64>().max(1),
+            adapter_luid,
+            paired_route: crate::quick_support_relay::Route::Pending(Box::new(start)),
+            ..Self::default()
+        };
+    }
+
+    #[cfg(feature = "quick-support-child")]
+    pub(crate) fn clear_paired_grant(&mut self) {
+        self.paired_login = None;
+    }
+
+    #[cfg(feature = "quick-support-child")]
+    fn paired_challenge(&mut self, hash: Hash) -> Result<Message, quick_support_guard::Denied> {
+        use quick_support_guard::Denied;
+        let paired = self.paired_login.take().ok_or(Denied)?;
+        if self.conn_type != ConnType::DEFAULT_CONN || config::is_incoming_only() {
+            return Err(Denied);
+        }
+        paired.respond(
+            &hash.challenge,
+            LoginRequest {
+                username: self.id.clone(),
+                my_platform: hbb_common::whoami::platform().to_string(),
+                session_id: self.session_id,
+                version: crate::VERSION.to_owned(),
+                ..Default::default()
+            },
+        )
+    }
+
     /// Load [`PeerConfig`].
     pub fn load_config(&self) -> PeerConfig {
         debug_assert!(self.id.len() > 0);
+        if self.is_paired_quick_support() {
+            return self.config.clone();
+        }
         PeerConfig::load(&self.id)
     }
 
@@ -3062,7 +3148,9 @@ impl LoginConfigHandler {
     ///
     /// * `config` - [`PeerConfig`] to save.
     pub fn save_config(&mut self, config: PeerConfig) {
-        config.store(&self.id);
+        if !self.is_paired_quick_support() {
+            config.store(&self.id);
+        }
         self.config = config;
     }
 
@@ -4691,6 +4779,17 @@ pub async fn handle_hash(
     trust: &mut crate::trusted_devices::client::Session,
     peer: &mut Stream,
 ) -> bool {
+    #[cfg(feature = "quick-support-child")]
+    if lc.read().map_or(true, |login| login.is_paired_quick_support()) {
+        let prepared = lc
+            .write()
+            .map_err(|_| quick_support_guard::Denied)
+            .and_then(|mut login| login.paired_challenge(hash));
+        return match prepared {
+            Ok(message) => peer.send(&message).await.is_ok(),
+            Err(_) => false,
+        };
+    }
     lc.write().unwrap().hash = hash.clone();
     // Take care of password application order
 
@@ -4908,6 +5007,13 @@ pub async fn handle_login_from_ui(
     trust: &mut crate::trusted_devices::client::Session,
     peer: &mut Stream,
 ) -> ResultType<()> {
+    if lc
+        .read()
+        .map_err(|_| anyhow!("Login state unavailable"))?
+        .is_paired_quick_support()
+    {
+        bail!("Quick Support uses the authorized workstation only");
+    }
     let mut hash_password = if password.is_empty() {
         let mut password2 = lc.read().unwrap().password.clone();
         if password2.is_empty() {

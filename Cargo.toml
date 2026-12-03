@@ -22,7 +22,7 @@ path = "src/service.rs"
 
 [features]
 # Receiver integration is opt-in; ordinary desktop startup remains unchanged.
-quick-support-child = ["dep:quick_support_guard", "hbb_common/quick-support-profile"]
+quick-support-child = ["dep:quick_support_guard", "hbb_common/quick-support-profile", "dep:tokio-tungstenite"]
 inline = []
 use_samplerate = ["samplerate", "libsamplerate-sys"]
 use_rubato = ["rubato"]
@@ -53,6 +53,7 @@ screencapturekit = ["cpal/screencapturekit"]
 
 [dependencies]
 quick_support_guard = { path = "libs/quick_support_desktop_guard", optional = true }
+tokio-tungstenite = { git = "https://github.com/rustdesk-org/tokio-tungstenite", rev = "c241b11b03de4881faf1ecd2fe6e867c92f3013b", version = "0.29", features = ["rustls-tls-webpki-roots"], optional = true }
 async-trait = "0.1"
 scrap = { path = "libs/scrap", features = ["wayland"] }
 hbb_common = { path = "libs/hbb_common", features = ["webrtc"] }

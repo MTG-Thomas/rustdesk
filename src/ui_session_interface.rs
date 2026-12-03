@@ -1310,6 +1310,9 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn reconnect(&self, force_relay: bool) {
+        if self.lc.read().is_ok_and(|login| login.is_paired_quick_support()) {
+            return;
+        }
         // 1. If current session is connecting, do not reconnect.
         // 2. If the connection is established, send `Data::Close`.
         // 3. If the connection is disconnected, do nothing.
@@ -1977,8 +1980,12 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let (sender, mut receiver) = mpsc::unbounded_channel::<Data>();
     *handler.sender.write().unwrap() = Some(sender.clone());
-    let token = LocalConfig::get_option("access_token");
-    let key = crate::get_key(false).await;
+    let paired = handler.lc.read().is_ok_and(|login| login.is_paired_quick_support());
+    let (token, key) = if paired {
+        (String::new(), String::new())
+    } else {
+        (LocalConfig::get_option("access_token"), crate::get_key(false).await)
+    };
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if handler.is_port_forward() {
         handler.lc.write().unwrap().port_forward_mux = crate::port_forward::mux_enabled();

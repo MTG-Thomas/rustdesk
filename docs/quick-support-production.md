@@ -161,10 +161,12 @@ separate control pipe before bootstrap. The child checks it against the launch
 pin and signs the receiver ID and fresh native exchange key. The technician
 authenticates that offer before accepting the split-key stream.
 
-The paired transport still needs to be attached to the desktop session loop
-and exercised with an attended receiver. Qualify the Windows CNG vector and
-the composed desktop path on the exact release candidate before enabling the
-pilot.
+The desktop session loop accepts a prepared connection once. It upgrades the
+fixed TLS relay, verifies the receiver's native identity, and submits the signed
+grant in response to the receiver challenge. Failed and disconnected attempts
+require a new authorized connection. Wire the technician interface to this
+entry point and qualify the composed Windows build with an attended receiver
+before enabling the pilot.
 
 ## Isolated pilot package and acceptance
 
