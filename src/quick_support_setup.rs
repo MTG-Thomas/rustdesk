@@ -131,28 +131,38 @@ impl Setup {
                 Err(_) => (Err(Denied), None),
             };
             if let Ok(mut setup) = service().lock() {
-                // Ignore a completion from a host that has since been replaced.
-                if !setup
-                    .host
-                    .as_ref()
-                    .is_some_and(|current| Arc::ptr_eq(current, &host))
-                {
-                    return;
-                }
-                setup.signing_in = false;
-                if setup.host.is_none() {
-                    setup.detail = "signed out".into();
-                } else if result.is_ok() && technician.is_some() {
-                    setup.technician_id = technician;
-                    setup.detail = "signed in".into();
-                } else {
-                    setup.technician_id = None;
-                    setup.fingerprint = None;
-                    setup.detail = "sign-in failed or was cancelled".into();
-                }
+                setup.complete_sign_in(&host, result.is_ok(), technician);
             }
         });
         status
+    }
+
+    /// Applies a finished sign-in. A completion from a host that has since
+    /// been replaced (sign-out during sign-in) is ignored.
+    fn complete_sign_in(
+        &mut self,
+        host: &Arc<Mutex<ProviderHost>>,
+        succeeded: bool,
+        technician: Option<String>,
+    ) {
+        if !self
+            .host
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, host))
+        {
+            return;
+        }
+        self.signing_in = false;
+        if self.host.is_none() {
+            self.detail = "signed out".into();
+        } else if succeeded && technician.is_some() {
+            self.technician_id = technician;
+            self.detail = "signed in".into();
+        } else {
+            self.technician_id = None;
+            self.fingerprint = None;
+            self.detail = "sign-in failed or was cancelled".into();
+        }
     }
 
     fn sign_out(&mut self) -> String {
@@ -347,5 +357,27 @@ mod tests {
         let mut unpinned = Setup::with_host(host());
         unpinned.signing_in = true;
         assert_eq!(state(&unpinned.sign_out()).0, "unavailable");
+    }
+
+    #[test]
+    fn a_late_completion_from_a_replaced_host_cannot_sign_in() {
+        const TECH: &str = "33333333-3333-4333-8333-333333333333";
+        let mut setup = Setup::from_release(Some(("https://provider.example.test", WORKFLOW)));
+        let abandoned = setup.host.clone().unwrap();
+        setup.signing_in = true;
+        assert_eq!(state(&setup.sign_out()).0, "signed_out");
+
+        setup.complete_sign_in(&abandoned, true, Some(TECH.into()));
+        let value: Value = serde_json::from_str(&setup.status_json()).unwrap();
+        assert_eq!(value["state"], "signed_out");
+        assert!(value["technician_id"].is_null());
+
+        // The current host's completion still applies.
+        let current = setup.host.clone().unwrap();
+        setup.signing_in = true;
+        setup.complete_sign_in(&current, true, Some(TECH.into()));
+        let value: Value = serde_json::from_str(&setup.status_json()).unwrap();
+        assert_eq!(value["state"], "signed_in");
+        assert_eq!(value["technician_id"], TECH);
     }
 }

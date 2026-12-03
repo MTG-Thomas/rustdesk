@@ -69,6 +69,14 @@ mod quick_support_provider_session;
 mod quick_support_setup;
 #[cfg(feature = "quick-support-child")]
 mod quick_support_key_store;
+// Platform-neutral state for the native setup window; Linux runs its tests.
+#[cfg(feature = "quick-support-child")]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod quick_support_setup_view;
+#[cfg(all(windows, feature = "quick-support-child"))]
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+#[path = "platform/quick_support_setup_window.rs"]
+mod quick_support_setup_window;
 #[cfg(feature = "quick-support-child")]
 mod quick_support_receiver;
 #[cfg(all(windows, feature = "quick-support-child"))]
