@@ -40,12 +40,22 @@ func pinnedTransport() *http.Transport {
 // Dial uses only the pinned origin, normal TLS verification, no proxy or
 // redirects, and a ten-second handshake bound. It never prepares a lease.
 func (l *Lease) Dial(ctx context.Context, route Route) (*Socket, error) {
+	return l.DialBefore(ctx, route, time.Time{})
+}
+
+// DialBefore bounds the handshake by an optional startup deadline. A connected
+// socket remains bound to the lease and ctx for its full lifetime.
+func (l *Lease) DialBefore(ctx context.Context, route Route, deadline time.Time) (*Socket, error) {
 	transport := pinnedTransport()
 	defer transport.CloseIdleConnections()
-	return l.dial(ctx, route, transport)
+	return l.dialBefore(ctx, route, transport, deadline)
 }
 
 func (l *Lease) dial(ctx context.Context, route Route, transport http.RoundTripper) (*Socket, error) {
+	return l.dialBefore(ctx, route, transport, time.Time{})
+}
+
+func (l *Lease) dialBefore(ctx context.Context, route Route, transport http.RoundTripper, deadline time.Time) (*Socket, error) {
 	path := ""
 	switch route {
 	case Rendezvous:
@@ -55,7 +65,7 @@ func (l *Lease) dial(ctx context.Context, route Route, transport http.RoundTripp
 	default:
 		return nil, ErrRejected
 	}
-	if ctx == nil {
+	if ctx == nil || (!deadline.IsZero() && !time.Now().Before(deadline)) {
 		return nil, ErrRejected
 	}
 	request, err := http.NewRequest("GET", origin+path, nil)
@@ -84,7 +94,11 @@ func (l *Lease) dial(ctx context.Context, route Route, transport http.RoundTripp
 		}
 		cancel()
 	}()
-	handshake, finish := context.WithTimeout(lifetime, 10*time.Second)
+	handshakeDeadline := time.Now().Add(10 * time.Second)
+	if !deadline.IsZero() && deadline.Before(handshakeDeadline) {
+		handshakeDeadline = deadline
+	}
+	handshake, finish := context.WithDeadline(lifetime, handshakeDeadline)
 	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
@@ -99,7 +113,7 @@ func (l *Lease) dial(ctx context.Context, route Route, transport http.RoundTripp
 	}
 	connection.SetReadLimit(maxMessage)
 	context.AfterFunc(lifetime, func() { connection.CloseNow() })
-	if lifetime.Err() != nil {
+	if lifetime.Err() != nil || (!deadline.IsZero() && !time.Now().Before(deadline)) {
 		connection.CloseNow()
 		cancel()
 		return nil, ErrRejected

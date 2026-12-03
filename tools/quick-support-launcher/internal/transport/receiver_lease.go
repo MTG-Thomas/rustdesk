@@ -11,7 +11,9 @@ import (
 
 const receiverRedeemContract = "quick-support-redeem/2"
 const receiverPickupContract = "quick-support-receiver-lease/1"
-const receiverPickupWindow = 60 * time.Second
+
+// ReceiverBootstrapWindow matches the authority's maximum initial control lifetime.
+const ReceiverBootstrapWindow = 60 * time.Second
 const receiverPickupInterval = 8 * time.Second
 const maxReceiverPickupResponse = 10 * 1024
 

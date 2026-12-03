@@ -133,7 +133,7 @@ func TestReceiverPickupStopsAtBootstrapDeadline(t *testing.T) {
 					return jsonResponse(http.StatusNotFound, "{}"), nil
 				}
 				sealed := encryptedRecipient(t, publicRecipient(redemption.key))
-				at = now.Add(receiverPickupWindow)
+				at = now.Add(ReceiverBootstrapWindow)
 				return jsonResponse(http.StatusOK, pickupJSON(t, sealed)), nil
 			})
 			var err error
@@ -144,7 +144,7 @@ func TestReceiverPickupStopsAtBootstrapDeadline(t *testing.T) {
 			defer redemption.Close()
 			want := 2
 			if scenario == "expired before request" {
-				at = now.Add(receiverPickupWindow)
+				at = now.Add(ReceiverBootstrapWindow)
 				want = 1
 			}
 			if _, lease, err := redemption.awaitReceiverLease(context.Background(), worker, clock); err != ErrRejected || lease != nil || calls != want {

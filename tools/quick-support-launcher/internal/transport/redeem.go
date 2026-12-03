@@ -94,7 +94,7 @@ func redeemVersion(ctx context.Context, link string, transport http.RoundTripper
 	result := &Redemption{reply: reply, received: received, key: key}
 	if contract == receiverRedeemContract {
 		// The Worker starts its control window after our request starts.
-		deadline := started.Add(receiverPickupWindow)
+		deadline := started.Add(ReceiverBootstrapWindow)
 		expiry := time.Unix(reply.ExpiresAt, 0)
 		if expiry.Before(deadline) {
 			deadline = started.Add(expiry.Sub(started))
