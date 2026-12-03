@@ -50,9 +50,9 @@ jobs:
       - name: Install pinned Rust tools
         run: |
           rustup toolchain install 1.90.0 --profile minimal --component rustfmt --component clippy
-          rustup toolchain install 1.75.0 --profile minimal
+          rustup toolchain install 1.88.0 --profile minimal
       - name: Verify desktop minimum Rust compatibility
-        run: cargo +1.75.0 test --locked
+        run: cargo +1.88.0 test --locked
       - name: Verify canonical desktop guard linkage
         run: python3 ../../../tools/check-quick-support-linkage.py
       - name: Verify strict formatting, tests and diagnostics
