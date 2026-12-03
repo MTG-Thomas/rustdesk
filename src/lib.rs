@@ -65,6 +65,9 @@ mod quick_support_provider_http;
 #[cfg(feature = "quick-support-child")]
 #[allow(dead_code)]
 mod quick_support_provider_session;
+#[cfg(all(windows, feature = "quick-support-child"))]
+#[path = "platform/quick_support_technician_crypto.rs"]
+mod quick_support_technician_crypto;
 // Fail-closed setup contract used by the Flutter FFI and the private launch gate.
 #[cfg(feature = "quick-support-child")]
 #[allow(dead_code)]

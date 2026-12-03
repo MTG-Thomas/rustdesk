@@ -11,8 +11,7 @@ use reqwest::{
 };
 use std::time::Duration;
 
-/// Configured only from the trusted Provider installation, never invitation input.
-/// This client is source-only until the authenticated Provider host is wired.
+/// Synchronous workflow HTTP for a release-pinned Provider installation.
 pub(crate) struct ProviderEnrollmentHttp {
     client: Client,
     endpoint: Url,
@@ -90,11 +89,42 @@ impl ProviderEnrollmentHttp {
             .ok_or(Denied)?
             .to_owned();
         attempt.check_context(&request_id, &current_context())?;
+        let body = self.post(authorization, &request).await?;
+        attempt.complete_http(
+            &self.workflow_id,
+            &request_id,
+            &current_context(),
+            200,
+            &body,
+        )
+    }
+
+    /// Send only to the configured workflow at the pinned origin.
+    #[cfg(windows)]
+    pub(crate) async fn run(
+        &self,
+        input: serde_json::Value,
+        session: ProviderSession<'_>,
+    ) -> Result<serde_json::Value, Denied> {
+        let request = serde_json::json!({
+            "workflow_id": self.workflow_id,
+            "sync": true,
+            "input_data": input,
+        });
+        let body = self.post(authorization(session.bearer)?, &request).await?;
+        crate::quick_support_enrollment::workflow_result(&self.workflow_id, 200, &body)
+    }
+
+    async fn post(
+        &self,
+        authorization: HeaderValue,
+        request: &serde_json::Value,
+    ) -> Result<Vec<u8>, Denied> {
         let mut response = self
             .client
             .post(self.endpoint.clone())
             .header(AUTHORIZATION, authorization)
-            .json(&request)
+            .json(request)
             .send()
             .await
             .map_err(|_| Denied)?;
@@ -112,13 +142,7 @@ impl ProviderEnrollmentHttp {
             }
             body.extend_from_slice(&chunk);
         }
-        attempt.complete_http(
-            &self.workflow_id,
-            &request_id,
-            &current_context(),
-            200,
-            &body,
-        )
+        Ok(body)
     }
 }
 

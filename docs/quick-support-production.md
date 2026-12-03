@@ -143,6 +143,24 @@ and actual customer consent cannot be synthesized. Prepare source, tests and
 release evidence while those steps are unavailable; do not replace them with
 synthetic acceptance or bypass normal approval/security controls.
 
+## Technician relay and grant preparation
+
+A Windows pilot build pins the Provider origin and enrollment workflow and adds
+`RUSTDESK_QUICK_SUPPORT_PREPARE_TRANSPORT_WORKFLOW_ID` and
+`RUSTDESK_QUICK_SUPPORT_REQUEST_CONNECTION_WORKFLOW_ID`. The two operations
+use the same signed-in Provider host and an ephemeral Windows CNG RSA key.
+Prepare reserves the paired relay. Finish consumes that attempt after the
+receiver launches and checks the signed grant against the pinned receiver issuer,
+the exact relay context, and the existing protected workstation key.
+
+The prepared connection owns one verified relay ticket and the signer for
+the native challenge. The desktop still needs a paired stream entry with a
+receiver identity bound to the authorized generation. The normal RustDesk
+key exchange expects a rendezvous-signed identity; verify an equivalent
+authority binding on the private path before passing it to the session loop.
+Qualify the Windows CNG vector and the composed desktop path on the exact
+release candidate before enabling the pilot.
+
 ## Isolated pilot package and acceptance
 
 The Windows x64 launcher consumes an adjacent `quick-support-release.jwt`.

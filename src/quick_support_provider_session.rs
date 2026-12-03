@@ -150,6 +150,130 @@ impl ProviderHost {
     }
 }
 
+#[cfg(windows)]
+pub(crate) struct PendingTechnician {
+    context: String,
+    recipient: crate::quick_support_technician_crypto::Recipient,
+    attempt: quick_support_guard::technician::TechnicianAttempt,
+    relay: quick_support_guard::technician::PairedRelay,
+    deadline: Instant,
+    grant_http: ProviderEnrollmentHttp,
+    issuer: &'static str,
+    issuer_key: [u8; 32],
+}
+
+#[cfg(windows)]
+impl ProviderHost {
+    /// Prepare both relay tickets once. The caller drops the attempt when the
+    /// active setup host changes and finishes after the receiver launches.
+    pub(crate) async fn prepare_technician(
+        &self,
+        session_id: Uuid,
+        lease_id: Uuid,
+    ) -> Result<PendingTechnician, Denied> {
+        use crate::quick_support_technician_crypto::{nonce, Recipient};
+        use hbb_common::base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use quick_support_guard::technician::TechnicianAttempt;
+
+        let login = self.login.as_ref().ok_or(Denied)?;
+        let prepare_id =
+            option_env!("RUSTDESK_QUICK_SUPPORT_PREPARE_TRANSPORT_WORKFLOW_ID").ok_or(Denied)?;
+        let grant_id =
+            option_env!("RUSTDESK_QUICK_SUPPORT_REQUEST_CONNECTION_WORKFLOW_ID").ok_or(Denied)?;
+        if prepare_id == grant_id
+            || [prepare_id, grant_id].contains(&self.config.workflow_id.as_str())
+        {
+            return Err(Denied);
+        }
+        let http = ProviderEnrollmentHttp::new(self.config.origin.as_str(), prepare_id)?;
+        let grant_http = ProviderEnrollmentHttp::new(self.config.origin.as_str(), grant_id)?;
+        let issuer = option_env!("RUSTDESK_QUICK_SUPPORT_RECEIVER_ISSUER").ok_or(Denied)?;
+        let issuer_key = URL_SAFE_NO_PAD
+            .decode(option_env!("RUSTDESK_QUICK_SUPPORT_RECEIVER_ISSUER_KEY").ok_or(Denied)?)
+            .map_err(|_| Denied)?
+            .try_into()
+            .map_err(|_| Denied)?;
+        let recipient = Recipient::generate()?;
+        let attempt = TechnicianAttempt::new(
+            session_id,
+            lease_id,
+            &nonce()?,
+            &recipient.modulus()?,
+            wall_millis()?,
+        )?;
+        let response = http.run(attempt.prepare_input(), login.session()).await?;
+        let received = wall_millis()?;
+        let relay = attempt.accept_relay(response, received, &recipient)?;
+        let deadline = Instant::now() + Duration::from_millis(relay.remaining_ms(received)?);
+        Ok(PendingTechnician {
+            context: login.context.clone(),
+            recipient,
+            attempt,
+            relay,
+            deadline,
+            grant_http,
+            issuer,
+            issuer_key,
+        })
+    }
+
+    /// Consume the prepared attempt using the same authenticated login and
+    /// local workstation. An uncertain request drops the ephemeral recipient.
+    pub(crate) async fn finish_technician(
+        &self,
+        pending: PendingTechnician,
+        store: &mut impl ProtectedKeyStore,
+    ) -> Result<quick_support_guard::technician::PreparedTechnician, Denied> {
+        use hbb_common::tokio::time::timeout_at;
+        use quick_support_guard::technician::TechnicianIdentity;
+
+        let login = self
+            .login
+            .as_ref()
+            .filter(|login| login.context == pending.context)
+            .ok_or(Denied)?;
+        let workstation =
+            crate::quick_support_key_store::load_existing(store).map_err(|_| Denied)?;
+        pending.relay.remaining_ms(wall_millis()?)?;
+        if Instant::now() >= pending.deadline {
+            return Err(Denied);
+        }
+        let response = timeout_at(
+            pending.deadline.into(),
+            pending
+                .grant_http
+                .run(pending.attempt.grant_input(), login.session()),
+        )
+        .await
+        .map_err(|_| Denied)??;
+        if Instant::now() >= pending.deadline {
+            return Err(Denied);
+        }
+        pending.attempt.accept_grant(
+            response,
+            pending.relay,
+            wall_millis()?,
+            TechnicianIdentity {
+                issuer: pending.issuer,
+                issuer_key: &pending.issuer_key,
+                technician_id: &login.technician_id,
+                workstation,
+            },
+            &pending.recipient,
+        )
+    }
+}
+
+#[cfg(windows)]
+fn wall_millis() -> Result<u64, Denied> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Denied)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| Denied)
+}
+
 fn bifrost_login(
     config: &ProviderConfig,
     open_browser: impl FnOnce(&Url) -> Result<(), Denied>,
