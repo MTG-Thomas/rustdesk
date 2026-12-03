@@ -172,25 +172,31 @@ The slot state machine is platform-neutral, lives in
 | `signed_out` | on | off | off | off |
 | `signing_in` | off | on (cancels) | off | off |
 | `signed_in` | off | on | on | on |
+| `enrolling` | off | on | off | on |
+| `enrolled` | off | on | off | on |
 
-- The technician ID appears only in `signed_in`.
-- The fingerprint is not shown in this slice, because Rust never provides one.
+- The technician ID appears while signed in, enrolling or enrolled.
+- The enrolled state shows the SHA-256 fingerprint verified against the Provider
+  receipt for this workstation.
 
 **Closing and reopening**
-- Closing during sign-in leaves the process-owned sign-in running.
-- A reopened window shows the current state.
-- Sign out during sign-in keeps today's semantics: the host is replaced and
-  its late completion is ignored. The abandoned browser worker can run until
-  its existing 300-second timeout. That is pre-existing behavior and is not
-  changed here.
+- Closing the dialog leaves process-owned sign-in or enrollment running. The
+  next open reads its current state.
+- Signing out detaches the current host and clears its displayed identity and
+  fingerprint. A late response cannot update a new session. An enrollment POST
+  already sent can still finish server-side.
 
-**Enroll request ID**
-- One ID is used per login context: it is created at the first Enroll and
-  reused for retries while the same technician stays signed in.
-- It is discarded on sign-out, on a new sign-in, or when the technician ID
-  changes.
-- It lives with the window. Enrollment is still refused by the service, and
-  durable reconciliation belongs to the enrollment slice.
+**Workstation enrollment**
+- An explicit Enroll click uses the authenticated Provider session. It opens or
+  creates the owner-only `MTG-QuickSupport-Workstation` directory under Windows
+  Local AppData. It generates a key only when the qualified key file is absent.
+  Storage denial, corruption and uncertain writes fail closed.
+- The setup service retains one request ID per login, including when the dialog
+  is closed and reopened. A retry in that login uses the same ID, and sign-out
+  discards it. The bounded Provider request runs on a worker and shows
+  enrollment success only after a matching receipt.
+- The setup status is local evidence. The issuer must independently verify the
+  active registration before authorizing a receiver session.
 
 **Text, copying and accessibility**
 - Labels use the existing translation keys through `crate::lang::translate`,

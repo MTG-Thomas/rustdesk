@@ -29,14 +29,17 @@ impl EnrolledWorkstation {
             return Err(Denied);
         }
         let technician = Uuid::parse_str(technician_id).map_err(|_| Denied)?;
-        let public_key = key.public_key();
-        let receipt = enroll(request_id, &public_key)?;
-        let fingerprint = format!("{:x}", Sha256::digest(public_key.as_bytes()));
+        let workstation = Self { key };
+        let receipt = enroll(request_id, &workstation.key.public_key())?;
         let receipt_technician = Uuid::parse_str(&receipt.technician_id).map_err(|_| Denied)?;
-        if receipt_technician != technician || receipt.fingerprint != fingerprint {
+        if receipt_technician != technician || receipt.fingerprint != workstation.fingerprint() {
             return Err(Denied);
         }
-        Ok(Self { key })
+        Ok(workstation)
+    }
+
+    pub fn fingerprint(&self) -> String {
+        format!("{:x}", Sha256::digest(self.key.public_key().as_bytes()))
     }
 
     pub fn login(&self, receiver: String, grant: String) -> Result<WorkstationLogin, Denied> {
