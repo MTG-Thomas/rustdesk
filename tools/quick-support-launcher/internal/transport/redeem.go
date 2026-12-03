@@ -24,10 +24,13 @@ const maxReceiverLifetime = 24 * time.Hour
 var ErrInvitation = errors.New("quick support invitation could not be redeemed")
 
 type Redemption struct {
-	mu       sync.Mutex
-	reply    RedemptionReceipt
-	received time.Time
-	key      *rsa.PrivateKey
+	mu             sync.Mutex
+	reply          RedemptionReceipt
+	received       time.Time
+	key            *rsa.PrivateKey
+	deliveryToken  string
+	pickupDeadline time.Time
+	cancelPickup   context.CancelFunc
 }
 
 // RedemptionReceipt carries the Worker's session metadata and opaque material.
@@ -51,6 +54,10 @@ func Redeem(ctx context.Context, link string) (*Redemption, error) {
 }
 
 func redeem(ctx context.Context, link string, transport http.RoundTripper, now func() time.Time) (*Redemption, error) {
+	return redeemVersion(ctx, link, transport, now, redeemContract)
+}
+
+func redeemVersion(ctx context.Context, link string, transport http.RoundTripper, now func() time.Time, contract string) (*Redemption, error) {
 	code, ok := strings.CutPrefix(link, invitationLink)
 	if !ok || len(code) != 8 || ctx == nil || ctx.Err() != nil {
 		return nil, ErrInvitation
@@ -69,14 +76,42 @@ func redeem(ctx context.Context, link string, transport http.RoundTripper, now f
 		Contract  string          `json:"contract"`
 		Code      string          `json:"code"`
 		Recipient PublicRecipient `json:"recipient"`
-	}{redeemContract, code, publicRecipient(key)})
+	}{contract, code, publicRecipient(key)})
 	if err != nil {
 		return nil, ErrInvitation
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+"/v1/quick/redeem", bytes.NewReader(body))
+	started := now()
+	raw, _, err := postInvitationJSON(ctx, transport, "/v1/quick/redeem", body, maxRedeemResponse)
 	if err != nil {
-		return nil, ErrInvitation
+		return nil, err
+	}
+	received := now()
+	reply, token, err := parseRedemptionVersion(raw, received, contract)
+	if err != nil {
+		return nil, err
+	}
+	result := &Redemption{reply: reply, received: received, key: key}
+	if contract == receiverRedeemContract {
+		// The Worker starts its control window after our request starts.
+		deadline := started.Add(receiverPickupWindow)
+		expiry := time.Unix(reply.ExpiresAt, 0)
+		if expiry.Before(deadline) {
+			deadline = started.Add(expiry.Sub(started))
+		}
+		if received.Before(started) || !received.Before(deadline) {
+			return nil, ErrInvitation
+		}
+		result.deliveryToken = token
+		result.pickupDeadline = deadline
+	}
+	return result, nil
+}
+
+func postInvitationJSON(ctx context.Context, transport http.RoundTripper, path string, body []byte, limit int64) ([]byte, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, 0, ErrInvitation
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Content-Type", "application/json")
@@ -89,58 +124,61 @@ func redeem(ctx context.Context, link string, transport http.RoundTripper, now f
 	}
 	response, err := client.Do(req)
 	if err != nil {
-		return nil, ErrInvitation
+		return nil, 0, ErrInvitation
 	}
 	defer response.Body.Close()
 	contentType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if response.StatusCode != http.StatusOK || err != nil || contentType != "application/json" {
-		return nil, ErrInvitation
+		return nil, response.StatusCode, ErrInvitation
 	}
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxRedeemResponse+1))
-	if err != nil || ctx.Err() != nil || len(raw) > maxRedeemResponse {
-		return nil, ErrInvitation
+	raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || ctx.Err() != nil || int64(len(raw)) > limit {
+		return nil, response.StatusCode, ErrInvitation
 	}
-	received := now()
-	reply, err := parseRedemption(raw, received)
-	if err != nil {
-		return nil, err
-	}
-	return &Redemption{reply: reply, received: received, key: key}, nil
+	return raw, response.StatusCode, nil
 }
 
-func parseRedemption(raw []byte, now time.Time) (RedemptionReceipt, error) {
+func parseRedemptionVersion(raw []byte, now time.Time, contract string) (RedemptionReceipt, string, error) {
 	var reply RedemptionReceipt
 	if len(raw) > maxRedeemResponse {
-		return reply, ErrInvitation
+		return reply, "", ErrInvitation
 	}
 	probe := json.NewDecoder(bytes.NewReader(raw))
 	if err := uniqueObject(probe, 0); err != nil {
-		return reply, ErrInvitation
+		return reply, "", ErrInvitation
 	}
 	if _, err := probe.Token(); err != io.EOF {
-		return reply, ErrInvitation
+		return reply, "", ErrInvitation
 	}
 
-	names := [...]string{"contract", "session_id", "generation", "receiver_id", "expires_at", "control", "customer_token"}
+	names := []string{"contract", "session_id", "generation", "receiver_id", "expires_at", "control", "customer_token"}
+	if contract == receiverRedeemContract {
+		names = append(names, "delivery_token")
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(raw, &fields) != nil || len(fields) != len(names) {
-		return reply, ErrInvitation
+		return reply, "", ErrInvitation
 	}
 	for _, name := range names {
 		if _, exists := fields[name]; !exists {
-			return reply, ErrInvitation
+			return reply, "", ErrInvitation
 		}
 	}
 	if json.Unmarshal(raw, &reply) != nil {
-		return RedemptionReceipt{}, ErrInvitation
+		return RedemptionReceipt{}, "", ErrInvitation
 	}
 	expiry := time.Unix(reply.ExpiresAt, 0)
-	if reply.Contract != redeemContract || !validID(reply.SessionID) || !validID(reply.Generation) ||
+	if reply.Contract != contract || !validID(reply.SessionID) || !validID(reply.Generation) ||
 		!validID(reply.ReceiverID) || !expiry.After(now) || expiry.After(now.Add(maxReceiverLifetime)) ||
 		!compactFields(reply.Control, 3, 16384) || !compactFields(reply.CustomerToken, 2, 512) {
-		return RedemptionReceipt{}, ErrInvitation
+		return RedemptionReceipt{}, "", ErrInvitation
 	}
-	return reply, nil
+	var token string
+	if contract == receiverRedeemContract &&
+		(json.Unmarshal(fields["delivery_token"], &token) != nil || !compactFields(token, 2, 512)) {
+		return RedemptionReceipt{}, "", ErrInvitation
+	}
+	return reply, token, nil
 }
 
 // compactFields checks only bounded wire syntax. Signature verification belongs
@@ -166,7 +204,7 @@ func (r *Redemption) TakeHandoff(requestID string, now time.Time) (RedemptionRec
 	defer r.mu.Unlock()
 	expiry := time.Unix(r.reply.ExpiresAt, 0)
 	deadline := r.received.Add(expiry.Sub(r.received))
-	if r.key == nil || !validID(requestID) || !now.Before(deadline) ||
+	if r.key == nil || r.reply.Contract != redeemContract || !validID(requestID) || !now.Before(deadline) ||
 		now.Round(0).Before(r.received.Round(0)) {
 		return RedemptionReceipt{}, nil, ErrInvitation
 	}
@@ -181,6 +219,13 @@ func (r *Redemption) TakeHandoff(requestID string, now time.Time) (RedemptionRec
 func (r *Redemption) Close() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.cancelPickup != nil {
+		r.cancelPickup()
+	}
 	r.reply = RedemptionReceipt{}
 	r.key = nil
+	r.deliveryToken = ""
 }
+
+func (r *Redemption) String() string   { return "QuickSupportRedemption(redacted)" }
+func (r *Redemption) GoString() string { return r.String() }

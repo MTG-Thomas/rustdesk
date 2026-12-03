@@ -37,6 +37,10 @@ func encrypted(t *testing.T, p *Pending) receipt {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return encryptedRecipient(t, pub)
+}
+func encryptedRecipient(t *testing.T, pub PublicRecipient) receipt {
+	t.Helper()
 	n, err := base64.RawURLEncoding.DecodeString(pub.N)
 	if err != nil {
 		t.Fatal(err)
