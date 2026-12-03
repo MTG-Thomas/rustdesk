@@ -142,6 +142,60 @@ and actual customer consent cannot be synthesized. Prepare source, tests and
 release evidence while those steps are unavailable; do not replace them with
 synthetic acceptance or bypass normal approval/security controls.
 
+## Isolated pilot package and acceptance
+
+The Windows x64 launcher consumes an adjacent `quick-support-release.jwt`.
+Build the launcher with the approved release descriptor public key, issuer,
+artifact origin and exact receiver version and source. Keep the receiver issuer
+key separate from the release descriptor key.
+
+1. Build the unsigned launcher from reviewed source with
+   [Build-PilotLauncher.ps1](../tools/quick-support-launcher/scripts/Build-PilotLauncher.ps1).
+   Retain its build receipt. Sign it through an approved pilot artifact lane.
+   The existing private-signing workflow rehearses signing a test executable.
+2. Record the final signed launcher SHA-256, byte length and Authenticode
+   publisher. Pin those values in the reviewed private receiver build together
+   with the expected receiver issuer, organization and Provider install.
+   Qualify the private child entry and the rendezvous-to-relay transition on
+   that build. Sign the receiver and record the final artifact digest and
+   publisher.
+3. Issue the release descriptor for the exact signed receiver and its approved
+   HTTPS URL. Place it beside the signed launcher. On a named internal Windows
+   machine, run `--check-release` and verify the signature, trust and producer
+   receipts for both executables. Also test descriptor substitution and a
+   mismatched receiver digest. After approval, install the URI handler for that
+   launcher on the two named devices.
+
+Record the exact Provider install, technician account and enrolled workstation,
+receiver machine, Worker revision, deployed image digest and server key
+fingerprint before a pilot enablement decision. Preserve the prior Worker
+version, existing server key and deployment settings for rollback.
+
+| Trial | Pass evidence |
+| --- | --- |
+| Attended session | An eligible technician signs in through Provider with the enrolled workstation. The customer sees the technician and requested scope and consents locally. Desktop input works only during the approved session. |
+| Denial and stop | Rejection, dismissal and local Stop close the receiver and both routes. A later approval callback or replayed request cannot reopen the session. |
+| Expiry and revocation | Provider end, missed renewal, forced disconnect and receiver restart terminate input and capture. Reusing the generation, workstation proof or invitation fails. |
+| Cleanup and rollback | Both normal and interrupted runs close the contained job and transports. Verify removal of private state or record and recover any crash residue. Close admission, revoke active sessions and verify disabled-state readback before restoring the previous Worker version and pilot configuration. |
+
+Use the existing Workers Paid allocation and the existing on-demand instance.
+The Worker source caps each lease at ten minutes and reserves at most ten
+lease-hours per UTC month. It bounds admitted channels and frames and
+destroys the instance after the last active lease is released or expires.
+Verify these settings and the deployed instance size before the first trial.
+Start with one technician-receiver pair. Limit the first run to eight leases
+of at most ten minutes each, including an overlap check after sequential
+sessions pass. Record actual reserved time, instance start and stop times,
+CPU, memory, disk, egress and Worker and Durable Object usage around the run.
+Stop the trial on unexpected capacity, startup repetition, persistent instance
+activity or unexplained usage. [Cloudflare Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/)
+
+Compare the observed usage with available account-level included usage before
+expanding the pilot. Keep denied billing reads in the acceptance receipt as
+unresolved cost evidence. A lease reservation measures reserved time and
+aggregate billed usage also depends on the deployed instance, traffic and
+account-wide usage.
+
 ### Native login protocol plumbing (source only)
 
 The optional desktop client now has in-memory workstation login material and a

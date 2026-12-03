@@ -8,8 +8,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+const MaxReleaseBytes = 16384
 
 // PublicKey, Issuer and Origin must be pinned in the signed launcher. Version
 // and SourceRevision may come from an independently verified session bootstrap.
@@ -17,6 +20,47 @@ import (
 type ReleaseTrust struct {
 	PublicKey                               ed25519.PublicKey
 	Issuer, Origin, Version, SourceRevision string
+}
+
+var releaseRevision = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// ParseReleasePins decodes the launcher build's embedded public release
+// settings. A release descriptor never supplies its own trust anchors.
+func ParseReleasePins(encoded string) (ReleaseTrust, error) {
+	var rejected ReleaseTrust
+	if len(encoded) == 0 || len(encoded) > 2048 {
+		return rejected, ErrRejected
+	}
+	data, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || base64.RawURLEncoding.EncodeToString(data) != encoded {
+		return rejected, ErrRejected
+	}
+	var pins struct {
+		Issuer         string `json:"issuer"`
+		PublicKey      string `json:"public_key"`
+		Origin         string `json:"origin"`
+		Version        string `json:"version"`
+		SourceRevision string `json:"source_revision"`
+	}
+	if !strictReleaseJSON(data, &pins) || len(pins.Issuer) > 256 || len(pins.Origin) > 256 ||
+		len(pins.Version) == 0 || len(pins.Version) > 100 || strings.TrimSpace(pins.Version) != pins.Version ||
+		!releaseRevision.MatchString(pins.SourceRevision) {
+		return rejected, ErrRejected
+	}
+	issuer, err := url.Parse(pins.Issuer)
+	if err != nil || !safeHTTPS(issuer) || issuer.RawQuery != "" || issuer.ForceQuery {
+		return rejected, ErrRejected
+	}
+	origin, err := url.Parse(pins.Origin)
+	if err != nil || !safeHTTPS(origin) || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery {
+		return rejected, ErrRejected
+	}
+	key, err := base64.RawURLEncoding.Strict().DecodeString(pins.PublicKey)
+	if err != nil || len(key) != ed25519.PublicKeySize || base64.RawURLEncoding.EncodeToString(key) != pins.PublicKey {
+		return rejected, ErrRejected
+	}
+	return ReleaseTrust{PublicKey: ed25519.PublicKey(key), Issuer: pins.Issuer, Origin: pins.Origin,
+		Version: pins.Version, SourceRevision: pins.SourceRevision}, nil
 }
 
 type releaseHeader struct {
@@ -44,7 +88,7 @@ type releasePayload struct {
 // A verified descriptor still requires Fetch's hash and Windows trust checks.
 func VerifyRelease(token string, trust ReleaseTrust) (Policy, error) {
 	var rejected Policy
-	if len(token) > 16384 || len(trust.PublicKey) != ed25519.PublicKeySize || trust.Issuer == "" || trust.Version == "" || len(trust.Version) > 100 || len(trust.SourceRevision) != 40 {
+	if len(token) > MaxReleaseBytes || len(trust.PublicKey) != ed25519.PublicKeySize || trust.Issuer == "" || trust.Version == "" || len(trust.Version) > 100 || len(trust.SourceRevision) != 40 {
 		return rejected, ErrRejected
 	}
 	if _, err := hex.DecodeString(trust.SourceRevision); err != nil {
