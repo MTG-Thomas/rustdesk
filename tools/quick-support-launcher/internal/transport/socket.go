@@ -26,10 +26,8 @@ type Socket struct {
 	leaseDone  <-chan struct{}
 }
 
-// Dial uses only the pinned origin, normal TLS verification, no proxy or
-// redirects, and a ten-second handshake bound. It never prepares a lease.
-func (l *Lease) Dial(ctx context.Context, route Route) (*Socket, error) {
-	transport := &http.Transport{
+func pinnedTransport() *http.Transport {
+	return &http.Transport{
 		DialContext:            (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
 		TLSHandshakeTimeout:    10 * time.Second,
@@ -37,6 +35,12 @@ func (l *Lease) Dial(ctx context.Context, route Route) (*Socket, error) {
 		MaxResponseHeaderBytes: 16 * 1024,
 		DisableKeepAlives:      true,
 	}
+}
+
+// Dial uses only the pinned origin, normal TLS verification, no proxy or
+// redirects, and a ten-second handshake bound. It never prepares a lease.
+func (l *Lease) Dial(ctx context.Context, route Route) (*Socket, error) {
+	transport := pinnedTransport()
 	defer transport.CloseIdleConnections()
 	return l.dial(ctx, route, transport)
 }

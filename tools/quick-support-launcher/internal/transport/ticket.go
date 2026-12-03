@@ -33,6 +33,7 @@ type Pending struct {
 	key                *rsa.PrivateKey
 	sessionID, leaseID string
 	created            time.Time
+	hardExpiry         time.Time
 }
 
 type receipt struct {
@@ -100,7 +101,11 @@ func (p *Pending) PublicKey() (PublicRecipient, error) {
 	if p.key == nil {
 		return PublicRecipient{}, ErrRejected
 	}
-	return PublicRecipient{Kty: "RSA", N: base64.RawURLEncoding.EncodeToString(p.key.N.Bytes()), E: "AQAB"}, nil
+	return publicRecipient(p.key), nil
+}
+
+func publicRecipient(key *rsa.PrivateKey) PublicRecipient {
+	return PublicRecipient{Kty: "RSA", N: base64.RawURLEncoding.EncodeToString(key.N.Bytes()), E: "AQAB"}
 }
 
 func (p *Pending) Close() {
@@ -162,6 +167,7 @@ func (p *Pending) Accept(raw []byte, now time.Time) (*Lease, error) {
 	expires := time.UnixMilli(data.ExpiresAt)
 	if data.SessionID != p.sessionID || data.LeaseID != p.leaseID || data.Qualified == nil || *data.Qualified ||
 		!expires.After(now) || expires.After(p.created.Add(maxLease+30*time.Second)) ||
+		(!p.hardExpiry.IsZero() && expires.After(p.hardExpiry)) ||
 		data.RendezvousURL != "wss://quick-support-api.midtowntg.com/ws/id" ||
 		data.RelayURL != "wss://quick-support-api.midtowntg.com/ws/relay" ||
 		data.Envelope.Algorithm != "RSA-OAEP-256" || len(data.Envelope.Ciphertext) != 344 {
