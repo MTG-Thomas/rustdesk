@@ -400,8 +400,8 @@ jobs:
       - name: Check Quick Support library load pairs
         # docs/quick-support-native-ui.md D5. Two copies of the built bundle differ only in
         # librustdesk.dll: feature/ holds the quick-support-child DLL kept aside above, ordinary/ the
-        # DLL build.py shipped. The feature pair's --version is recorded, never enforced: it is the
-        # before/after observation for the runner manifest change.
+        # DLL build.py shipped. Both pairs must declare Common-Controls 6.0.0.0 and load: without
+        # that manifest dependency the feature DLL's static TaskDialogIndirect import fails to resolve.
         if: ${{ matrix.job.arch == 'x86_64' }}
         shell: pwsh
         run: |
@@ -499,7 +499,7 @@ jobs:
               }
             }
             Log "Manifest declares Microsoft.Windows.Common-Controls 6.0.0.0: $commonControls"
-            # The before/after comparison needs a confirmed yes or no from the built runner.
+            # Enforcement needs a confirmed yes or no from the built runner.
             if ($commonControls -eq 'unknown') { throw "Could not read the embedded runner manifest for $pair." }
 
             # Exits 0 only once the runner has LoadLibrary'd this directory's librustdesk.dll.
@@ -521,16 +521,17 @@ jobs:
             $r = $results[$pair]
             $summary += "| $pair | ``$($r.Hash)`` | $($r.ComctlImports) | $($r.TaskDialog) | $($r.CommonControls) | $($r.Exit) | $(($r.Output -replace '\r?\n', ' ' -replace '\|', '\|')) |"
           }
-          $summary += ''
-          $summary += 'The feature pair''s `--version` is recorded only; it is the before/after observation for the runner manifest change.'
           $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
           $failures = @()
           if ($results['feature'].Hash -eq $results['ordinary'].Hash) { $failures += 'feature and ordinary librustdesk.dll are identical, so the comparison is meaningless' }
           if (-not $results['feature'].TaskDialog) { $failures += 'the feature-enabled DLL does not import comctl32.dll!TaskDialogIndirect, so the setup window is not linked' }
-          if ($results['ordinary'].Exit -ne '0') { $failures += "the ordinary pair's rustdesk.exe --version exited $($results['ordinary'].Exit)" }
+          foreach ($pair in @('feature', 'ordinary')) {
+            if ($results[$pair].CommonControls -ne 'yes') { $failures += "the $pair pair's runner manifest does not declare Common-Controls 6.0.0.0" }
+            if ($results[$pair].Exit -ne '0') { $failures += "the $pair pair's rustdesk.exe --version exited $($results[$pair].Exit)" }
+          }
           if ($failures) { $failures | ForEach-Object { Log "FAIL: $_" }; exit 1 }
-          Log 'Quick Support load pair checks passed; the feature pair result above is recorded only.'
+          Log 'Quick Support load pair checks passed.'
           exit 0
 
       - name: Upload Quick Support load check evidence

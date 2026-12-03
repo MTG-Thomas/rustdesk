@@ -1,6 +1,6 @@
 # Quick Support native UI
 
-Status: proposed. Scope: Quick Support-specific screens only. The upstream
+Status: slice 1 implemented (MTG-Thomas/rustdesk#68). Scope: Quick Support-specific screens only. The upstream
 remote viewer, chat, file transfer and every non-Quick Support screen stay on
 upstream's Flutter UI and keep syncing from upstream unchanged.
 
@@ -265,10 +265,15 @@ The slot state machine is platform-neutral, lives in
 - **Static check:** `quick-support-primitives.yml` adds the runner manifest
   to its path filters, plus a script that reports whether the source manifest
   declares the dependency.
-  - It runs report-only until the controlled comparison decides.
-  - It becomes enforcing only if that evidence keeps the dependency. If the
-    dependency is dropped, the check is removed.
-  - The staged artifact checks stay in either case.
+  - It ran report-only until the controlled comparison decided; it is now
+    enforcing, and the staged load check requires both pairs to declare the
+    dependency and load.
+- **Comparison result (2026-12-03):** the loader prediction held.
+  - Without the dependency (run 47026603314, `551a07b`): the feature pair's
+    `rustdesk.exe --version` exits 1 with `Failed to load librustdesk.dll`;
+    the ordinary pair loads (`1.5.3`).
+  - With it (run 47026653111, `fe66621`): both pairs load (`1.5.3`).
+  - In both runs only the feature DLL imports `TaskDialogIndirect`.
 - **Owner device check on Windows 10/11:**
   - **Ordinary build:** launch the main window and use basic native controls
     (settings, a file dialog), because the manifest change is process-wide

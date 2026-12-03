@@ -59,10 +59,9 @@ jobs:
         run: cargo +1.88.0 test --locked
       - name: Verify canonical desktop guard linkage
         run: python3 ../../../tools/check-quick-support-linkage.py
-      - name: Report the runner Common-Controls v6 manifest dependency
-        # Reporting only until the runner manifest gains the dependency (docs/quick-support-native-ui.md D3, D5).
-        # Flip to enforcing when the manifest commit lands: delete the continue-on-error line below.
-        continue-on-error: true
+      - name: Verify the runner declares the Common-Controls v6 manifest dependency
+        # librustdesk.dll fails to load without it once the setup window is linked
+        # (docs/quick-support-native-ui.md D5, comparison runs 47026603314 / 47026653111).
         run: python3 ../../../tools/check-runner-manifest.py
       - name: Verify strict formatting, tests and diagnostics
         run: |
