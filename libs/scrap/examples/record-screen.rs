@@ -1,5 +1,4 @@
 extern crate docopt;
-extern crate quest;
 extern crate repng;
 extern crate scrap;
 extern crate serde;
@@ -52,6 +51,20 @@ enum Codec {
     Vp9,
 }
 
+fn prompt_line(prompt: &str) -> io::Result<String> {
+    use std::io::Write;
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
+fn prompt_yes_no(prompt: &str) -> io::Result<bool> {
+    let answer = prompt_line(prompt)?;
+    Ok(matches!(answer.to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
 fn main() -> io::Result<()> {
     let args: Args = Docopt::new(USAGE)
         .and_then(|d| d.deserialize())
@@ -72,12 +85,7 @@ fn main() -> io::Result<()> {
     } {
         Ok(file) => file,
         Err(ref e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            if loop {
-                quest::ask("Overwrite the existing file? [y/N] ");
-                if let Some(b) = quest::yesno(false)? {
-                    break b;
-                }
-            } {
+            if prompt_yes_no("Overwrite the existing file? [y/N] ")? {
                 File::create(&args.arg_path)?
             } else {
                 return Ok(());
@@ -118,8 +126,7 @@ fn main() -> io::Result<()> {
     thread::spawn({
         let stop = stop.clone();
         move || {
-            let _ = quest::ask("Recording! Press ⏎ to stop.");
-            let _ = quest::text();
+            prompt_line("Recording! Press Enter to stop.");
             stop.store(true, Ordering::Release);
         }
     });
